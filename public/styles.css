@@ -742,6 +742,97 @@ html.visual-recovering body::before {
   opacity: 0.55;
 }
 
+.completion-toast {
+  position: fixed;
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  z-index: 80;
+  width: min(440px, calc(100vw - 24px));
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid rgba(122, 199, 167, 0.45);
+  border-radius: 8px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.26);
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, -8px);
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+.completion-toast.visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, 0);
+}
+
+.completion-toast-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.completion-toast-body:focus-visible,
+.completion-toast-close:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: -2px;
+}
+
+.completion-toast-dot {
+  width: 10px;
+  height: 10px;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px rgba(122, 199, 167, 0.12);
+}
+
+.completion-toast-text {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.completion-toast-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 760;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.completion-toast-message {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.completion-toast-close {
+  width: 42px;
+  flex: 0 0 auto;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-left: 1px solid var(--line-soft);
+  font-size: 15px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
 .thread-action-sheet,
 .rename-dialog {
   position: fixed;

@@ -57,6 +57,7 @@ function handle(message) {
   if (message.method === "turn/start") {
     const threadId = message.params && message.params.threadId || "thread-1";
     const turnId = `turn-${Date.now()}`;
+    const input = Array.isArray(message.params && message.params.input) ? message.params.input : [];
     send({
       jsonrpc: "2.0",
       method: "turn/started",
@@ -68,12 +69,44 @@ function handle(message) {
         },
       },
     });
+    if (/^(1|true|yes|on)$/i.test(process.env.MOCK_CODEX_EMIT_REAL_USER_MESSAGE || "")) {
+      send({
+        jsonrpc: "2.0",
+        method: "item/completed",
+        params: {
+          threadId,
+          turnId,
+          item: {
+            id: `real-user-${turnId}`,
+            type: "userMessage",
+            content: input,
+          },
+        },
+      });
+    }
     send({
       jsonrpc: "2.0",
       id: message.id,
       result: {
         threadId,
         turnId,
+      },
+    });
+    return;
+  }
+
+  if (message.method === "thread/resume") {
+    const params = message.params || {};
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: {
+        receivedParams: params,
+        thread: {
+          id: params.threadId || "thread-1",
+          status: { type: "idle" },
+          turns: [],
+        },
       },
     });
     return;

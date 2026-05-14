@@ -271,6 +271,79 @@ test("mux echoes mobile new-turn user messages to desktop clients", async (t) =>
   assert.equal(echoed.params.item.content[0].text, "hello from phone");
 });
 
+test("mux does not duplicate mobile user messages when app-server emits the real item", async (t) => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "codex-mobile-protocol-"));
+  const codexHome = path.join(tempRoot, "codex-home");
+  const endpointFile = path.join(codexHome, "app-server-mux", "endpoint.json");
+  const logFile = path.join(codexHome, "app-server-mux", "mux.log");
+  const child = spawn(process.execPath, [muxPath], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      CODEX_HOME: codexHome,
+      CODEX_MUX_STANDALONE: "1",
+      CODEX_MUX_HOST: "127.0.0.1",
+      CODEX_MUX_PORT: "0",
+      CODEX_MUX_CODEX_EXE: process.execPath,
+      CODEX_MUX_CODEX_ARGS: mockCodexPath,
+      CODEX_MUX_LOG_FILE: logFile,
+      CODEX_MUX_ENDPOINT_FILE: endpointFile,
+      MOCK_CODEX_EMIT_REAL_USER_MESSAGE: "1",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(() => {
+    child.kill("SIGTERM");
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  const endpoint = await waitFor(() => readJsonFile(endpointFile));
+  const desktop = await connectJsonl(endpoint.port);
+  const mobile = await connectJsonl(endpoint.port);
+  t.after(() => desktop.destroy());
+  t.after(() => mobile.destroy());
+  const desktopMessages = collectJsonLines(desktop);
+  const mobileMessages = collectJsonLines(mobile);
+
+  writeJsonLine(desktop, {
+    jsonrpc: "2.0",
+    id: "desktop-init",
+    method: "initialize",
+    params: { clientInfo: { name: "Codex Desktop", title: "Codex Desktop" } },
+  });
+  writeJsonLine(mobile, {
+    jsonrpc: "2.0",
+    id: "mobile-init",
+    method: "initialize",
+    params: { clientInfo: { name: "codex-mobile-web", title: "Codex Mobile Web" } },
+  });
+
+  await waitFor(() => desktopMessages.find((message) => message.id === "desktop-init"));
+  await waitFor(() => mobileMessages.find((message) => message.id === "mobile-init"));
+
+  writeJsonLine(mobile, {
+    jsonrpc: "2.0",
+    id: "mobile-turn-1",
+    method: "turn/start",
+    params: {
+      threadId: "thread-mobile",
+      input: [{ type: "text", text: "hello from phone", text_elements: [] }],
+    },
+  });
+
+  const real = await waitFor(() => desktopMessages.find((message) => message.method === "item/completed"
+    && message.params.threadId === "thread-mobile"
+    && message.params.item.type === "userMessage"));
+
+  assert.match(real.params.item.id, /^real-user-/);
+  await delay(1200);
+  const userMessages = desktopMessages.filter((message) => message.method === "item/completed"
+    && message.params.threadId === "thread-mobile"
+    && message.params.item.type === "userMessage");
+  assert.equal(userMessages.length, 1);
+  assert.equal(userMessages[0].params.item.content[0].text, "hello from phone");
+});
+
 test("mux replays missed turn notifications to desktop clients after reconnect", async (t) => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "codex-mobile-protocol-"));
   const codexHome = path.join(tempRoot, "codex-home");
@@ -333,6 +406,68 @@ test("mux replays missed turn notifications to desktop clients after reconnect",
   const replayed = await waitFor(() => desktopMessages.find((message) => message.method === "turn/started"
     && message.params.threadId === "thread-replay"));
   assert.equal(replayed.params.threadId, "thread-replay");
+});
+
+test("mux strips thread resume rollout paths before forwarding", async (t) => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "codex-mobile-protocol-"));
+  const codexHome = path.join(tempRoot, "codex-home");
+  const endpointFile = path.join(codexHome, "app-server-mux", "endpoint.json");
+  const logFile = path.join(codexHome, "app-server-mux", "mux.log");
+  const child = spawn(process.execPath, [muxPath], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      CODEX_HOME: codexHome,
+      CODEX_MUX_STANDALONE: "1",
+      CODEX_MUX_HOST: "127.0.0.1",
+      CODEX_MUX_PORT: "0",
+      CODEX_MUX_CODEX_EXE: process.execPath,
+      CODEX_MUX_CODEX_ARGS: mockCodexPath,
+      CODEX_MUX_LOG_FILE: logFile,
+      CODEX_MUX_ENDPOINT_FILE: endpointFile,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(() => {
+    child.kill("SIGTERM");
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  const endpoint = await waitFor(() => readJsonFile(endpointFile));
+  const desktop = await connectJsonl(endpoint.port);
+  t.after(() => desktop.destroy());
+  const messages = collectJsonLines(desktop);
+
+  writeJsonLine(desktop, {
+    jsonrpc: "2.0",
+    id: "desktop-init",
+    method: "initialize",
+    params: { clientInfo: { name: "Codex Desktop", title: "Codex Desktop" } },
+  });
+  await waitFor(() => messages.find((message) => message.id === "desktop-init"));
+
+  writeJsonLine(desktop, {
+    jsonrpc: "2.0",
+    id: "resume-1",
+    method: "thread/resume",
+    params: {
+      threadId: "thread-resume",
+      cwd: repoRoot,
+      path: "C:\\Users\\example\\.codex\\sessions\\rollout-thread-resume.jsonl",
+      rolloutPath: "C:\\Users\\example\\.codex\\sessions\\rollout-thread-resume.jsonl",
+      session_path: "C:\\Users\\example\\.codex\\sessions\\rollout-thread-resume.jsonl",
+      persistExtendedHistory: true,
+    },
+  });
+
+  const response = await waitFor(() => messages.find((message) => message.id === "resume-1"));
+  assert.equal(response.error, undefined);
+  assert.equal(response.result.receivedParams.threadId, "thread-resume");
+  assert.equal(response.result.receivedParams.cwd, repoRoot);
+  assert.equal(response.result.receivedParams.persistExtendedHistory, true);
+  assert.equal(Object.hasOwn(response.result.receivedParams, "path"), false);
+  assert.equal(Object.hasOwn(response.result.receivedParams, "rolloutPath"), false);
+  assert.equal(Object.hasOwn(response.result.receivedParams, "session_path"), false);
 });
 
 test("approval response payloads match current and legacy app-server methods", () => {

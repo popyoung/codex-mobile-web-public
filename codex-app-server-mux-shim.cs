@@ -126,7 +126,23 @@ internal static class Program
 
         string exePath = Process.GetCurrentProcess().MainModule.FileName;
         string exeDir = Path.GetDirectoryName(exePath);
-        return Path.Combine(exeDir ?? Environment.CurrentDirectory, "codex-app-server-mux.js");
+        string adjacent = Path.Combine(exeDir ?? Environment.CurrentDirectory, "codex-app-server-mux.js");
+        if (File.Exists(adjacent))
+        {
+            return adjacent;
+        }
+
+        string parentDir = Path.GetDirectoryName(exeDir ?? Environment.CurrentDirectory);
+        if (!string.IsNullOrEmpty(parentDir))
+        {
+            string parent = Path.Combine(parentDir, "codex-app-server-mux.js");
+            if (File.Exists(parent))
+            {
+                return parent;
+            }
+        }
+
+        return adjacent;
     }
 
     private static string ResolveNodePath()

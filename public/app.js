@@ -110,6 +110,9 @@ const state = {
   lastUiWatchdogTickAt: 0,
   lastUiStallReportedAt: 0,
   lastCompletionSoundAt: 0,
+  completionToastTimer: null,
+  completionToastSeq: 0,
+  completionAlertKeys: new Set(),
   completionAudioContext: null,
   completionAudioUnlocked: false,
   copyTextStore: new Map(),
@@ -133,6 +136,7 @@ const STORAGE_FONT_SIZE = "codexMobileFontSize";
 const STORAGE_RATE_LIMITS = "codexMobileRateLimits";
 const STORAGE_RATE_LIMITS_BY_MODEL = "codexMobileRateLimitsByModel";
 const DRAFT_SAVE_DEBOUNCE_MS = 250;
+const COMPLETION_ALERT_MAX_AGE_MS = 5 * 60 * 1000;
 const FONT_SIZE_VALUES = new Set(["small", "default", "large", "xlarge", "xxlarge"]);
 const MENU_OVERLAY_MEDIA = "(max-width: 1180px), (pointer: coarse) and (max-width: 1400px)";
 const TABLET_SPLIT_MEDIA = "(pointer: coarse) and (orientation: landscape) and (min-width: 900px) and (min-height: 600px)";
@@ -518,7 +522,7 @@ function primeCompletionAudio() {
   playCompletionTone({ audible: false });
 }
 
-function showCompletionAlert(threadId, threadName) {
+function legacyShowCompletionAlert(threadId, threadName) {
   if (!state.completionSoundEnabled) return;
   const now = Date.now();
   if (now - state.lastCompletionSoundAt < 1800) return;
@@ -543,6 +547,124 @@ function showCompletionAlert(threadId, threadName) {
       };
     }
   }
+  playCompletionTone({ audible: true });
+}
+
+function completionThreadTitle(threadId, threadName = "") {
+  return String(threadName
+    || threadDisplayName(state.threads.find((thread) => String(thread.id || "") === String(threadId || "")))
+    || (state.currentThread && String(state.currentThread.id || "") === String(threadId || "") ? threadDisplayName(state.currentThread) : "")
+    || threadId
+    || "").trim();
+}
+
+function completedTurnEventAtMs(params) {
+  const turn = params && params.turn ? params.turn : null;
+  return numericTimestampMs(turn && (turn.completedAtMs || turn.completedAt || turn.completed_at_ms || turn.completed_at || turn.updatedAt || turn.updated_at))
+    || numericTimestampMs(params && (params.completedAtMs || params.completedAt || params.completed_at_ms || params.completed_at || params.updatedAt || params.updated_at));
+}
+
+function isFreshCompletionEvent(params) {
+  const completedAtMs = completedTurnEventAtMs(params);
+  return !completedAtMs || Date.now() - completedAtMs <= COMPLETION_ALERT_MAX_AGE_MS;
+}
+
+function rememberCompletionAlert(threadId, turnId = "") {
+  const id = String(threadId || "");
+  const turn = String(turnId || "");
+  if (!id || !turn) return true;
+  const key = `${id}:${turn}`;
+  if (state.completionAlertKeys.has(key)) return false;
+  state.completionAlertKeys.add(key);
+  if (state.completionAlertKeys.size > 240) {
+    for (const existingKey of Array.from(state.completionAlertKeys).slice(0, 120)) {
+      state.completionAlertKeys.delete(existingKey);
+    }
+  }
+  return true;
+}
+
+function hideCompletionToast(options = {}) {
+  const toast = $("completionToast");
+  if (!toast) return;
+  const seq = ++state.completionToastSeq;
+  clearTimeout(state.completionToastTimer);
+  state.completionToastTimer = null;
+  toast.classList.remove("visible");
+  const delay = options.immediate ? 0 : 180;
+  setTimeout(() => {
+    if (state.completionToastSeq !== seq) return;
+    toast.classList.add("hidden");
+    toast.dataset.threadId = "";
+  }, delay);
+}
+
+function showCompletionToast(threadId, threadName) {
+  const toast = $("completionToast");
+  if (!toast) return;
+  const title = completionThreadTitle(threadId, threadName) || "\u4f1a\u8bdd";
+  const titleEl = $("completionToastTitle");
+  const bodyEl = $("completionToastBody");
+  if (titleEl) titleEl.textContent = title;
+  if (bodyEl) bodyEl.textContent = "\u4efb\u52a1\u5df2\u5b8c\u6210";
+  toast.dataset.threadId = String(threadId || "");
+  toast.setAttribute("aria-label", `${title} \u4efb\u52a1\u5df2\u5b8c\u6210`);
+  toast.classList.remove("hidden");
+  state.completionToastSeq += 1;
+  const seq = state.completionToastSeq;
+  requestAnimationFrame(() => {
+    if (state.completionToastSeq === seq) toast.classList.add("visible");
+  });
+  clearTimeout(state.completionToastTimer);
+  state.completionToastTimer = setTimeout(() => hideCompletionToast(), 6500);
+}
+
+function handleCompletionToastClick(event) {
+  const close = event.target.closest("[data-completion-toast-close]");
+  if (close) {
+    event.preventDefault();
+    event.stopPropagation();
+    hideCompletionToast();
+    return;
+  }
+  const toast = event.currentTarget;
+  const threadId = toast && toast.dataset ? String(toast.dataset.threadId || "") : "";
+  hideCompletionToast();
+  if (!threadId) return;
+  if (threadId === state.currentThreadId) {
+    scrollConversationToBottom();
+    return;
+  }
+  loadThread(threadId, { source: "completion-toast" }).catch(showError);
+}
+
+function showCompletionAlert(threadId, threadName, options = {}) {
+  if (!rememberCompletionAlert(threadId, options.turnId)) return;
+  showCompletionToast(threadId, threadName);
+  const now = Date.now();
+  const title = completionThreadTitle(threadId, threadName);
+  if (document.visibilityState !== "visible" && "Notification" in window && Notification.permission === "granted") {
+    const notifier = new Notification("\u4f1a\u8bdd\u4efb\u52a1\u5b8c\u6210", {
+      body: `${title || "\u4f1a\u8bdd"} \u5df2\u5b8c\u6210\uff0c\u53ef\u5207\u56de\u67e5\u770b`,
+      tag: `codex-thread-complete-${threadId}`,
+      renotify: false,
+      silent: false,
+      requireInteraction: false,
+      vibrate: [90, 45, 90],
+    });
+    if (notifier && "addEventListener" in notifier) {
+      notifier.onclick = () => {
+        try {
+          window.focus();
+          $("app").scrollIntoView();
+        } catch (_) {}
+      };
+    }
+  }
+  if (!state.completionSoundEnabled) return;
+  if (now - state.lastCompletionSoundAt < 1800) return;
+  state.lastCompletionSoundAt = now;
+  triggerCompletionHaptic();
   playCompletionTone({ audible: true });
 }
 
@@ -2461,6 +2583,35 @@ function showApp() {
   $("login").classList.add("hidden");
   $("app").classList.remove("hidden");
   updateComposerHeightVar();
+}
+
+function consumeConnectionKeyFromUrl() {
+  try {
+    const url = new URL(window.location.href);
+    let key = "";
+    const hashText = url.hash && url.hash.startsWith("#") ? url.hash.slice(1) : "";
+    if (hashText && !hashText.startsWith("/")) {
+      const hashParams = new URLSearchParams(hashText);
+      key = hashParams.get("key") || hashParams.get("codexKey") || "";
+      if (key) {
+        hashParams.delete("key");
+        hashParams.delete("codexKey");
+        url.hash = hashParams.toString() || "";
+      }
+    }
+    const queryKey = url.searchParams.get("key") || url.searchParams.get("codexKey") || "";
+    if (!key && queryKey) key = queryKey;
+    if (queryKey) {
+      url.searchParams.delete("key");
+      url.searchParams.delete("codexKey");
+    }
+    if (key) {
+      window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+    }
+    return String(key || "").trim();
+  } catch (_) {
+    return "";
+  }
 }
 
 async function login(key) {
@@ -5008,6 +5159,11 @@ function applyNotification(method, params) {
     const completedPendingSteer = isPendingSteerForTurn(params.turn.id);
     state.activeTurnId = "";
     markActivity("完成");
+    if (isFreshCompletionEvent(params)) {
+      showCompletionAlert(params.threadId || state.currentThread.id, threadDisplayName(state.currentThread), {
+        turnId: params.turn.id,
+      });
+    }
     if (completedPendingSteer) setSteerFeedback("completed", { turnId: String(params.turn.id) });
     $("interruptTurn").disabled = true;
     updateComposerControls();
@@ -6366,6 +6522,8 @@ function wireUi() {
   document.addEventListener("pointerdown", primeCompletionAudio, { passive: true });
   document.addEventListener("touchend", primeCompletionAudio, { passive: true });
   document.addEventListener("keydown", primeCompletionAudio);
+  const completionToast = $("completionToast");
+  if (completionToast) completionToast.addEventListener("click", handleCompletionToastClick);
   $("threadSearch").addEventListener("input", () => {
     clearTimeout(state.searchTimer);
     state.searchTimer = setTimeout(() => loadThreads().catch(showError), 250);
@@ -6559,7 +6717,11 @@ async function start() {
   wireUi();
   startRelativeTimeTimer();
   startUiWatchdog();
-  const config = await fetch("/api/public-config").then((res) => res.json());
+  const connectionKey = consumeConnectionKeyFromUrl();
+  const config = await fetch("/api/public-config").then((res) => {
+    if (!res.ok) throw new Error(`Startup config failed: ${res.status} ${res.statusText}`);
+    return res.json();
+  });
   state.appVersion = String(config.version || "");
   state.maxUploadBytes = Number(config.maxUploadBytes || state.maxUploadBytes);
   state.maxUploadFiles = Number(config.maxUploadFiles || state.maxUploadFiles);
@@ -6586,6 +6748,15 @@ async function start() {
   renderComposerSettings();
   rememberRateLimits(config.rateLimits || null, config.rateLimitsByModel || null);
   updatePushButton();
+  if (config.authRequired && connectionKey) {
+    try {
+      await login(connectionKey);
+    } catch (err) {
+      $("loginKey").value = connectionKey;
+      showLogin(err.message || "Access key is not valid");
+    }
+    return;
+  }
   if (config.authRequired && !state.key) {
     showLogin();
     return;
@@ -6598,4 +6769,37 @@ async function start() {
   resumeRememberedContinuationJob().catch(showError);
 }
 
-start();
+let startupSettled = false;
+
+function showStartupFailure(err) {
+  const message = err && err.message ? err.message : String(err || "Unknown startup error");
+  try {
+    console.error("Codex Mobile startup failed", err);
+    const app = $("app");
+    const login = $("login");
+    const loginError = $("loginError");
+    if (app) app.classList.add("hidden");
+    if (login) login.classList.remove("hidden");
+    if (loginError) loginError.textContent = `启动失败：${message}`;
+  } catch (_) {
+    document.body.textContent = `Codex Mobile startup failed: ${message}`;
+  }
+}
+
+window.addEventListener("error", (event) => {
+  if (startupSettled) return;
+  showStartupFailure(event.error || event.message);
+});
+
+window.addEventListener("unhandledrejection", (event) => {
+  if (startupSettled) return;
+  showStartupFailure(event.reason || "Unhandled promise rejection");
+});
+
+start()
+  .then(() => {
+    startupSettled = true;
+  })
+  .catch((err) => {
+    showStartupFailure(err);
+  });

@@ -7,7 +7,7 @@ const { spawn } = require("node:child_process");
 
 const APP_ROOT = __dirname;
 const USER_HOME = process.env.USERPROFILE || process.env.HOME || process.cwd();
-const RUNTIME_ROOT = process.env.CODEX_MOBILE_RUNTIME_DIR || path.join(USER_HOME, ".codex-mobile-web");
+const RUNTIME_ROOT = process.env.CODEX_MOBILE_RUNTIME_DIR || path.join(APP_ROOT, ".runtime");
 const CODEX_HOME = process.env.CODEX_HOME || path.join(USER_HOME, ".codex");
 const RUNTIME_CODEX_EXE = path.join(RUNTIME_ROOT, "codex.exe");
 const CODEX_EXE = process.env.CODEX_MUX_CODEX_EXE || (fs.existsSync(RUNTIME_CODEX_EXE) ? RUNTIME_CODEX_EXE : "codex");
@@ -21,7 +21,7 @@ const HOST = process.env.CODEX_MUX_HOST || "127.0.0.1";
 const PORT = Number(process.env.CODEX_MUX_PORT || "0");
 const STANDALONE = /^(1|true|yes|on)$/i.test(process.env.CODEX_MUX_STANDALONE || "");
 const KEEP_ALIVE = STANDALONE || /^(1|true|yes|on)$/i.test(process.env.CODEX_MUX_KEEP_ALIVE || "");
-const RUNTIME_DIR = process.env.CODEX_MUX_RUNTIME_DIR || path.join(CODEX_HOME, "app-server-mux");
+const RUNTIME_DIR = process.env.CODEX_MUX_RUNTIME_DIR || path.join(RUNTIME_ROOT, "app-server-mux");
 const ENDPOINT_FILE = process.env.CODEX_MUX_ENDPOINT_FILE || path.join(RUNTIME_DIR, "endpoint.json");
 const LOG_FILE = process.env.CODEX_MUX_LOG_FILE || path.join(RUNTIME_DIR, "mux.log");
 const LOG_MAX_BYTES = Math.max(1024 * 1024, Number(process.env.CODEX_MUX_LOG_MAX_BYTES || String(30 * 1024 * 1024)));
@@ -34,6 +34,8 @@ const REPLAY_BUFFER_MAX_AGE_MS = Math.max(0, Number(process.env.CODEX_MUX_REPLAY
 const REPLAY_DESKTOP_NOTIFICATIONS = /^(1|true|yes|on)$/i.test(process.env.CODEX_MUX_REPLAY_DESKTOP_NOTIFICATIONS || "1");
 const MOBILE_MAX_DELTA_CHARS = Math.max(1024, Number(process.env.CODEX_MUX_MOBILE_MAX_DELTA_CHARS || "12000"));
 const MOBILE_MAX_OUTPUT_CHARS = Math.max(MOBILE_MAX_DELTA_CHARS, Number(process.env.CODEX_MUX_MOBILE_MAX_OUTPUT_CHARS || "20000"));
+const MOBILE_USER_MESSAGE_ECHO_DELAY_MS = Math.max(0, Number(process.env.CODEX_MUX_MOBILE_USER_MESSAGE_ECHO_DELAY_MS || "900"));
+const MOBILE_USER_MESSAGE_ECHO_STATE_MAX_AGE_MS = Math.max(5000, Number(process.env.CODEX_MUX_MOBILE_USER_MESSAGE_ECHO_STATE_MAX_AGE_MS || "30000"));
 const MOBILE_DROP_NOTIFICATION_METHODS = new Set([
   "item/commandExecution/outputDelta",
   "item/fileChange/outputDelta",
@@ -52,6 +54,9 @@ const pending = new Map();
 const serverRequests = new Map();
 const activeTurnsByThread = new Map();
 const pendingMobileTurnStarts = new Map();
+const pendingSyntheticUserMessages = new Map();
+const realUserMessageTurns = new Map();
+const emittedSyntheticUserMessages = new Map();
 const replayBuffer = [];
 let nextSyntheticItemId = 1;
 let nextReplaySeq = 1;
@@ -269,6 +274,31 @@ function isMobileWebClient(client) {
   return name === "codex-mobile-web" || title.includes("codex mobile web");
 }
 
+const THREAD_RESUME_PATH_FIELDS = [
+  "path",
+  "rolloutPath",
+  "rollout_path",
+  "sessionPath",
+  "session_path",
+];
+
+function stripThreadResumePathFields(message) {
+  if (!message || message.method !== "thread/resume") return;
+  const params = message.params;
+  if (!params || typeof params !== "object" || !params.threadId) return;
+
+  const removed = [];
+  for (const field of THREAD_RESUME_PATH_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(params, field)) {
+      delete params[field];
+      removed.push(field);
+    }
+  }
+  if (removed.length) {
+    log(`stripped thread/resume path field(s) ${removed.join(",")} for thread=${String(params.threadId).slice(0, 80)}`);
+  }
+}
+
 function replayMissedNotifications(client, reason) {
   if (!client) return;
   pruneReplayBuffer();
@@ -346,6 +376,123 @@ function buildUserMessageNotification(params) {
   };
 }
 
+function normalizedUserMessageSignature(content) {
+  if (!Array.isArray(content)) return "";
+  const parts = content.map(normalizeUserInputPart).filter(Boolean).map((part) => {
+    if (!part || typeof part !== "object") return null;
+    if (part.type === "text") {
+      return {
+        type: "text",
+        text: String(part.text || "").replace(/\s+/g, " ").trim(),
+      };
+    }
+    if (part.type === "localImage" || part.path) {
+      return {
+        type: String(part.type || "file"),
+        path: String(part.path || ""),
+      };
+    }
+    return {
+      type: String(part.type || ""),
+      text: String(part.text || "").replace(/\s+/g, " ").trim(),
+      path: String(part.path || ""),
+    };
+  }).filter(Boolean);
+  try {
+    return JSON.stringify(parts);
+  } catch (_) {
+    return "";
+  }
+}
+
+function userMessageNotificationKey(message) {
+  const params = message && message.params ? message.params : {};
+  const item = params.item && typeof params.item === "object" ? params.item : {};
+  const threadId = String(params.threadId || "");
+  const turnId = String(params.turnId || "");
+  if (!threadId || !turnId || item.type !== "userMessage") return "";
+  return `${threadId}\n${turnId}\n${normalizedUserMessageSignature(item.content)}`;
+}
+
+function isSyntheticUserMessageNotification(message) {
+  const item = message && message.params && message.params.item ? message.params.item : null;
+  return Boolean(item && item.type === "userMessage" && /^mux-user-/.test(String(item.id || "")));
+}
+
+function isRealUserMessageNotification(message) {
+  const item = message && message.params && message.params.item ? message.params.item : null;
+  return Boolean(message && message.method === "item/completed"
+    && item
+    && item.type === "userMessage"
+    && !/^mux-user-/.test(String(item.id || "")));
+}
+
+function pruneUserMessageEchoState(now = Date.now()) {
+  for (const [key, entry] of pendingSyntheticUserMessages) {
+    if (now - entry.createdAt <= MOBILE_USER_MESSAGE_ECHO_STATE_MAX_AGE_MS) continue;
+    clearTimeout(entry.timer);
+    pendingSyntheticUserMessages.delete(key);
+  }
+  for (const [key, seenAt] of realUserMessageTurns) {
+    if (now - seenAt > MOBILE_USER_MESSAGE_ECHO_STATE_MAX_AGE_MS) realUserMessageTurns.delete(key);
+  }
+  for (const [key, seenAt] of emittedSyntheticUserMessages) {
+    if (now - seenAt > MOBILE_USER_MESSAGE_ECHO_STATE_MAX_AGE_MS) emittedSyntheticUserMessages.delete(key);
+  }
+}
+
+function scheduleSyntheticUserMessage(notification, source) {
+  const key = userMessageNotificationKey(notification);
+  if (!key) return false;
+  pruneUserMessageEchoState();
+  if (realUserMessageTurns.has(key)) {
+    log(`skipped synthetic user message; real item already observed source=${source || ""}`);
+    return false;
+  }
+  if (pendingSyntheticUserMessages.has(key) || emittedSyntheticUserMessages.has(key)) return true;
+  const send = () => {
+    pendingSyntheticUserMessages.delete(key);
+    if (realUserMessageTurns.has(key)) {
+      log(`cancelled synthetic user message; real item arrived source=${source || ""}`);
+      return;
+    }
+    cacheReplayNotification(notification);
+    broadcastToClients(notification);
+    emittedSyntheticUserMessages.set(key, Date.now());
+    log(`synthetic user message emitted thread=${notification.params.threadId} turn=${notification.params.turnId} source=${source || ""}`);
+  };
+  const timer = setTimeout(send, MOBILE_USER_MESSAGE_ECHO_DELAY_MS);
+  if (timer && typeof timer.unref === "function") timer.unref();
+  pendingSyntheticUserMessages.set(key, {
+    timer,
+    createdAt: Date.now(),
+    notification,
+    source,
+  });
+  log(`synthetic user message scheduled thread=${notification.params.threadId} turn=${notification.params.turnId} source=${source || ""}`);
+  return true;
+}
+
+function handleRealUserMessageNotification(message) {
+  if (!isRealUserMessageNotification(message)) return false;
+  const key = userMessageNotificationKey(message);
+  if (!key) return false;
+  pruneUserMessageEchoState();
+  realUserMessageTurns.set(key, Date.now());
+  const pendingSynthetic = pendingSyntheticUserMessages.get(key);
+  if (pendingSynthetic) {
+    clearTimeout(pendingSynthetic.timer);
+    pendingSyntheticUserMessages.delete(key);
+    log(`cancelled synthetic user message after real item thread=${message.params.threadId} turn=${message.params.turnId}`);
+    return false;
+  }
+  if (emittedSyntheticUserMessages.has(key)) {
+    log(`suppressed duplicate real user message after synthetic thread=${message.params.threadId} turn=${message.params.turnId}`);
+    return true;
+  }
+  return false;
+}
+
 function turnSummaryFromThread(thread) {
   if (!thread || typeof thread !== "object") return null;
   const turns = Array.isArray(thread.turns) ? thread.turns : [];
@@ -376,9 +523,7 @@ function handleMuxMethod(client, message) {
   if (!message || message.method !== "mux/userMessage") return false;
   const notification = isTcpClient(client) ? buildUserMessageNotification(message.params || {}) : null;
   if (notification) {
-    cacheReplayNotification(notification);
-    broadcastToClients(notification);
-    log(`synthetic active-turn user message thread=${notification.params.threadId} turn=${notification.params.turnId} source=${client.id}`);
+    scheduleSyntheticUserMessage(notification, client.id);
   }
   if (hasId(message)) {
     sendToClient(client, {
@@ -428,9 +573,7 @@ function emitPendingMobileTurnStartUserMessage(message) {
     muxRequestId: selected.muxRequestId,
   });
   if (!notification) return;
-  cacheReplayNotification(notification);
-  broadcastToClients(notification);
-  log(`synthetic new-turn user message thread=${threadId} turn=${turnId} source=${selected.internalId}`);
+  scheduleSyntheticUserMessage(notification, selected.internalId);
 }
 
 function trackTurnNotification(message) {
@@ -482,6 +625,8 @@ function handleClientLine(client, line) {
     log(`replayed cached initialize result for ${client.id}`);
     return;
   }
+
+  stripThreadResumePathFields(message);
 
   if (hasId(message) && !message.method) {
     const requestId = String(message.id);
@@ -576,6 +721,7 @@ function handleChildLine(line) {
     if (message.method === "serverRequest/resolved" && message.params && message.params.requestId != null) {
       serverRequests.delete(String(message.params.requestId));
     }
+    if (handleRealUserMessageNotification(message)) return;
     trackTurnNotification(message);
     cacheReplayNotification(message);
     broadcastToClients(message);
@@ -729,6 +875,17 @@ function connectExistingEndpoint(endpoint) {
   });
 }
 
+function forwardDesktopLineToExistingMux(socket, line) {
+  try {
+    const message = JSON.parse(line);
+    stripThreadResumePathFields(message);
+    socket.write(`${JSON.stringify(message)}\n`);
+  } catch (err) {
+    log(`adapter forwarding raw line after parse error: ${err.message}`);
+    socket.write(`${line}\n`);
+  }
+}
+
 function attachDesktopToExistingMux(socket, endpoint) {
   let exiting = false;
   const finish = (code) => {
@@ -741,7 +898,7 @@ function attachDesktopToExistingMux(socket, endpoint) {
   };
 
   process.stdin.setEncoding("utf8");
-  process.stdin.on("data", createLineParser((line) => socket.write(`${line}\n`)));
+  process.stdin.on("data", createLineParser((line) => forwardDesktopLineToExistingMux(socket, line)));
   process.stdin.on("end", () => finish(0));
   process.stdin.on("error", (err) => {
     log(`adapter stdin error: ${err.message}`);

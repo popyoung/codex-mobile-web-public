@@ -3,6 +3,7 @@ param(
     [string]$MuxCommand = "",
     [string]$MuxScript = "",
     [string]$RealCodexExe = "",
+    [string]$NodeExe = "",
     [switch]$ForceRestartMux,
     [switch]$NoMuxKeepAlive,
     [switch]$PrintOnly
@@ -11,7 +12,8 @@ param(
 $ErrorActionPreference = "Stop"
 
 $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$runtimeRoot = if ($env:CODEX_MOBILE_RUNTIME_DIR) { $env:CODEX_MOBILE_RUNTIME_DIR } else { Join-Path $env:USERPROFILE ".codex-mobile-web" }
+$runtimeRoot = if ($env:CODEX_MOBILE_RUNTIME_DIR) { $env:CODEX_MOBILE_RUNTIME_DIR } else { Join-Path $scriptRoot ".runtime" }
+New-Item -ItemType Directory -Force -Path $runtimeRoot | Out-Null
 $runtimeCodexExe = Join-Path $runtimeRoot "codex.exe"
 
 function Find-CSharpCompiler {
@@ -66,6 +68,43 @@ function Ensure-MuxShim {
     }
 }
 
+function Resolve-NodeExe {
+    param([string]$RequestedNodeExe)
+
+    $resolved = $RequestedNodeExe
+    if ([string]::IsNullOrWhiteSpace($resolved)) {
+        $resolved = $env:CODEX_MOBILE_NODE_EXE
+    }
+    if ([string]::IsNullOrWhiteSpace($resolved)) {
+        $command = Get-Command "node.exe" -ErrorAction SilentlyContinue
+        if ($command -and $command.Source) {
+            $resolved = $command.Source
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($resolved)) {
+        throw "node.exe not found. Pass -NodeExe or set CODEX_MOBILE_NODE_EXE."
+    }
+    if (($resolved -match '[\\/]') -and -not (Test-Path -LiteralPath $resolved)) {
+        throw "Node executable not found: $resolved"
+    }
+
+    $nodeVersion = (& $resolved --version 2>$null)
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($nodeVersion)) {
+        throw "Failed to run Node executable: $resolved"
+    }
+    if ($nodeVersion -notmatch '^v?(\d+)') {
+        throw "Failed to parse Node version from: $nodeVersion"
+    }
+    if ([int]$Matches[1] -lt 22) {
+        throw "Node.js >= 22 is required; $resolved reports $nodeVersion"
+    }
+
+    return @{
+        Path = $resolved
+        Version = $nodeVersion
+    }
+}
+
 if ([string]::IsNullOrWhiteSpace($MuxScript)) {
     $MuxScript = Join-Path $scriptRoot "codex-app-server-mux.js"
 }
@@ -75,7 +114,7 @@ if (-not (Test-Path -LiteralPath $MuxScript)) {
 }
 
 if ([string]::IsNullOrWhiteSpace($MuxCommand)) {
-    $MuxCommand = Join-Path $scriptRoot "codex-app-server-mux.exe"
+    $MuxCommand = Join-Path $runtimeRoot "codex-app-server-mux.exe"
 }
 
 $muxExtension = [System.IO.Path]::GetExtension($MuxCommand).ToLowerInvariant()
@@ -103,7 +142,10 @@ if (($RealCodexExe -match '[\\/]') -and -not (Test-Path -LiteralPath $RealCodexE
     throw "Real Codex executable not found: $RealCodexExe"
 }
 
-$endpointFile = Join-Path $env:USERPROFILE ".codex\app-server-mux\endpoint.json"
+$resolvedNode = Resolve-NodeExe -RequestedNodeExe $NodeExe
+
+$muxRuntimeDir = Join-Path $runtimeRoot "app-server-mux"
+$endpointFile = Join-Path $muxRuntimeDir "endpoint.json"
 if ($ForceRestartMux) {
     if (Test-Path -LiteralPath $endpointFile) {
         try {
@@ -141,23 +183,20 @@ if ([string]::IsNullOrWhiteSpace($CodexDesktopExe) -or -not (Test-Path -LiteralP
 $env:CODEX_CLI_PATH = $MuxCommand
 $env:CODEX_MUX_SCRIPT_PATH = $MuxScript
 $env:CODEX_MUX_CODEX_EXE = $RealCodexExe
+$env:CODEX_MUX_RUNTIME_DIR = $muxRuntimeDir
+$env:CODEX_MUX_ENDPOINT_FILE = $endpointFile
+$env:CODEX_MUX_NODE_EXE = $resolvedNode.Path
 if ($NoMuxKeepAlive) {
     Remove-Item Env:\CODEX_MUX_KEEP_ALIVE -ErrorAction SilentlyContinue
 } else {
     $env:CODEX_MUX_KEEP_ALIVE = "1"
-}
-$nodeCommand = Get-Command "node.exe" -ErrorAction SilentlyContinue
-if ($nodeCommand -and $nodeCommand.Source) {
-    $env:CODEX_MUX_NODE_EXE = $nodeCommand.Source
 }
 
 Write-Host "Codex Desktop shared app-server launch environment:"
 Write-Host "  CODEX_CLI_PATH=$env:CODEX_CLI_PATH"
 Write-Host "  CODEX_MUX_SCRIPT_PATH=$env:CODEX_MUX_SCRIPT_PATH"
 Write-Host "  CODEX_MUX_CODEX_EXE=$env:CODEX_MUX_CODEX_EXE"
-if ($env:CODEX_MUX_NODE_EXE) {
-    Write-Host "  CODEX_MUX_NODE_EXE=$env:CODEX_MUX_NODE_EXE"
-}
+Write-Host "  CODEX_MUX_NODE_EXE=$env:CODEX_MUX_NODE_EXE ($($resolvedNode.Version))"
 Write-Host "  CODEX_MUX_KEEP_ALIVE=$env:CODEX_MUX_KEEP_ALIVE"
 Write-Host "  Endpoint file: $endpointFile"
 

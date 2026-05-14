@@ -3,8 +3,15 @@ param(
     [string]$HostAddress = "0.0.0.0",
     [int]$Port = 8787,
     [string]$CodexExe = "",
+    [string]$NodeExe = "",
     [string]$UserId = "",
     [string]$UserProfilePath = "",
+    [switch]$Https,
+    [string]$HttpsPfxFile = "",
+    [string]$HttpsPassphraseFile = "",
+    [string]$HttpsCertFile = "",
+    [string]$HttpsKeyFile = "",
+    [string]$LogPath = "",
     [switch]$RunAsSystem,
     [switch]$InteractiveLogon,
     [switch]$AllowManagedFallback,
@@ -69,6 +76,27 @@ $arguments = @(
 
 if (-not [string]::IsNullOrWhiteSpace($CodexExe)) {
     $arguments += @("-CodexExe", (Quote-TaskArgument $CodexExe))
+}
+if (-not [string]::IsNullOrWhiteSpace($NodeExe)) {
+    $arguments += @("-NodeExe", (Quote-TaskArgument $NodeExe))
+}
+if ($Https) {
+    $arguments += "-Https"
+}
+if (-not [string]::IsNullOrWhiteSpace($HttpsPfxFile)) {
+    $arguments += @("-HttpsPfxFile", (Quote-TaskArgument $HttpsPfxFile))
+}
+if (-not [string]::IsNullOrWhiteSpace($HttpsPassphraseFile)) {
+    $arguments += @("-HttpsPassphraseFile", (Quote-TaskArgument $HttpsPassphraseFile))
+}
+if (-not [string]::IsNullOrWhiteSpace($HttpsCertFile)) {
+    $arguments += @("-HttpsCertFile", (Quote-TaskArgument $HttpsCertFile))
+}
+if (-not [string]::IsNullOrWhiteSpace($HttpsKeyFile)) {
+    $arguments += @("-HttpsKeyFile", (Quote-TaskArgument $HttpsKeyFile))
+}
+if (-not [string]::IsNullOrWhiteSpace($LogPath)) {
+    $arguments += @("-LogPath", (Quote-TaskArgument $LogPath))
 }
 if (-not $AllowManagedFallback) {
     $arguments += "-EnsureStandaloneMux"

@@ -2,7 +2,13 @@ param(
     [string]$HostAddress = "0.0.0.0",
     [int]$Port = 8787,
     [string]$CodexExe = "",
+    [string]$NodeExe = "",
     [string]$UserProfilePath = "",
+    [switch]$Https,
+    [string]$HttpsPfxFile = "",
+    [string]$HttpsPassphraseFile = "",
+    [string]$HttpsCertFile = "",
+    [string]$HttpsKeyFile = "",
     [switch]$EnsureStandaloneMux,
     [switch]$RequireSharedAppServer,
     [switch]$NoAuth,
@@ -22,7 +28,7 @@ if (-not [string]::IsNullOrWhiteSpace($UserProfilePath)) {
         $env:CODEX_HOME = Join-Path $UserProfilePath ".codex"
     }
     if ([string]::IsNullOrWhiteSpace($env:CODEX_MOBILE_RUNTIME_DIR)) {
-        $env:CODEX_MOBILE_RUNTIME_DIR = Join-Path $UserProfilePath ".codex-mobile-web"
+        $env:CODEX_MOBILE_RUNTIME_DIR = Join-Path $scriptRoot ".runtime"
     }
 }
 
@@ -59,12 +65,12 @@ if (-not [string]::IsNullOrWhiteSpace($env:CODEX_MOBILE_GIT_SAFE_DIRECTORIES)) {
     $configuredSafeDirs = @(
         (Join-Path (Join-Path $UserProfilePath "Documents") "*"),
         (Join-Path $UserProfilePath ".codex"),
-        (Join-Path $UserProfilePath ".codex-mobile-web")
+        (Join-Path $scriptRoot ".runtime")
     )
 }
 Add-GitSafeDirectoryEnv -Directories $configuredSafeDirs
 
-$runtimeRoot = if ($env:CODEX_MOBILE_RUNTIME_DIR) { $env:CODEX_MOBILE_RUNTIME_DIR } else { Join-Path $env:USERPROFILE ".codex-mobile-web" }
+$runtimeRoot = if ($env:CODEX_MOBILE_RUNTIME_DIR) { $env:CODEX_MOBILE_RUNTIME_DIR } else { Join-Path $scriptRoot ".runtime" }
 New-Item -ItemType Directory -Force -Path $runtimeRoot | Out-Null
 
 if ([string]::IsNullOrWhiteSpace($LogPath)) {
@@ -108,11 +114,12 @@ function Start-StandaloneMuxIfNeeded {
         [string]$ProfilePath,
         [string]$RuntimePath,
         [string]$RequestedCodexExe,
+        [string]$RequestedNodeExe,
         [string]$LogPath
     )
 
     $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $ProfilePath ".codex" }
-    $muxRuntimeDir = Join-Path $codexHome "app-server-mux"
+    $muxRuntimeDir = Join-Path $RuntimePath "app-server-mux"
     $endpointFile = Join-Path $muxRuntimeDir "endpoint.json"
     if (Test-MuxEndpoint -EndpointFile $endpointFile) {
         "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss zzz")] Reusing existing mux endpoint: $endpointFile" | Add-Content -LiteralPath $LogPath -Encoding Unicode
@@ -126,9 +133,21 @@ function Start-StandaloneMuxIfNeeded {
         throw "Mux script not found: $muxScript"
     }
 
-    $nodeCommand = Get-Command "node.exe" -ErrorAction SilentlyContinue
-    if (-not $nodeCommand -or -not $nodeCommand.Source) {
+    $resolvedNodeExe = $RequestedNodeExe
+    if ([string]::IsNullOrWhiteSpace($resolvedNodeExe)) {
+        $resolvedNodeExe = $env:CODEX_MOBILE_NODE_EXE
+    }
+    if ([string]::IsNullOrWhiteSpace($resolvedNodeExe)) {
+        $nodeCommand = Get-Command "node.exe" -ErrorAction SilentlyContinue
+        if ($nodeCommand -and $nodeCommand.Source) {
+            $resolvedNodeExe = $nodeCommand.Source
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($resolvedNodeExe)) {
         throw "node.exe not found in PATH"
+    }
+    if (($resolvedNodeExe -match '[\\/]') -and -not (Test-Path -LiteralPath $resolvedNodeExe)) {
+        throw "Node executable not found: $resolvedNodeExe"
     }
 
     $resolvedCodexExe = $RequestedCodexExe
@@ -146,14 +165,20 @@ function Start-StandaloneMuxIfNeeded {
     $oldMuxCodexExe = $env:CODEX_MUX_CODEX_EXE
     $oldCodeHome = $env:CODEX_HOME
     $oldRuntimeDir = $env:CODEX_MOBILE_RUNTIME_DIR
+    $oldMuxRuntimeDir = $env:CODEX_MUX_RUNTIME_DIR
+    $oldMuxEndpointFile = $env:CODEX_MUX_ENDPOINT_FILE
+    $oldMuxNodeExe = $env:CODEX_MUX_NODE_EXE
     try {
         $env:CODEX_HOME = $codexHome
         $env:CODEX_MOBILE_RUNTIME_DIR = $RuntimePath
         $env:CODEX_MUX_STANDALONE = "1"
         $env:CODEX_MUX_KEEP_ALIVE = "1"
         $env:CODEX_MUX_CODEX_EXE = $resolvedCodexExe
+        $env:CODEX_MUX_RUNTIME_DIR = $muxRuntimeDir
+        $env:CODEX_MUX_ENDPOINT_FILE = $endpointFile
+        $env:CODEX_MUX_NODE_EXE = $resolvedNodeExe
         $proc = Start-Process `
-            -FilePath $nodeCommand.Source `
+            -FilePath $resolvedNodeExe `
             -ArgumentList @($muxScript, "app-server", "--analytics-default-enabled") `
             -WorkingDirectory $scriptRoot `
             -WindowStyle Hidden `
@@ -165,6 +190,9 @@ function Start-StandaloneMuxIfNeeded {
         $env:CODEX_MUX_CODEX_EXE = $oldMuxCodexExe
         $env:CODEX_HOME = $oldCodeHome
         $env:CODEX_MOBILE_RUNTIME_DIR = $oldRuntimeDir
+        $env:CODEX_MUX_RUNTIME_DIR = $oldMuxRuntimeDir
+        $env:CODEX_MUX_ENDPOINT_FILE = $oldMuxEndpointFile
+        $env:CODEX_MUX_NODE_EXE = $oldMuxNodeExe
     }
 
     $deadline = (Get-Date).AddSeconds(12)
@@ -187,6 +215,24 @@ $parameters = @{
 if (-not [string]::IsNullOrWhiteSpace($CodexExe)) {
     $parameters.CodexExe = $CodexExe
 }
+if (-not [string]::IsNullOrWhiteSpace($NodeExe)) {
+    $parameters.NodeExe = $NodeExe
+}
+if ($Https) {
+    $parameters.Https = $true
+}
+if (-not [string]::IsNullOrWhiteSpace($HttpsPfxFile)) {
+    $parameters.HttpsPfxFile = $HttpsPfxFile
+}
+if (-not [string]::IsNullOrWhiteSpace($HttpsPassphraseFile)) {
+    $parameters.HttpsPassphraseFile = $HttpsPassphraseFile
+}
+if (-not [string]::IsNullOrWhiteSpace($HttpsCertFile)) {
+    $parameters.HttpsCertFile = $HttpsCertFile
+}
+if (-not [string]::IsNullOrWhiteSpace($HttpsKeyFile)) {
+    $parameters.HttpsKeyFile = $HttpsKeyFile
+}
 if ($RequireSharedAppServer) {
     $parameters.RequireSharedAppServer = $true
 }
@@ -201,7 +247,7 @@ do {
     $exitCode = 0
     try {
         if ($EnsureStandaloneMux) {
-            Start-StandaloneMuxIfNeeded -ProfilePath $env:USERPROFILE -RuntimePath $runtimeRoot -RequestedCodexExe $CodexExe -LogPath $LogPath
+            Start-StandaloneMuxIfNeeded -ProfilePath $env:USERPROFILE -RuntimePath $runtimeRoot -RequestedCodexExe $CodexExe -RequestedNodeExe $NodeExe -LogPath $LogPath
         }
         $oldErrorActionPreference = $ErrorActionPreference
         try {

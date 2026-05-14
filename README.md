@@ -78,10 +78,16 @@ http://100.x.y.z:8787
 The startup script prefers this local runtime binary when it exists:
 
 ```text
-%USERPROFILE%\.codex-mobile-web\codex.exe
+<repo>\.runtime\codex.exe
 ```
 
 If that file does not exist, it falls back to `codex` from `PATH`.
+
+If your system `node.exe` is older than Node.js 22, pass a newer Node explicitly:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start-codex-mobile-web.ps1 -HostAddress 0.0.0.0 -Port 8787 -NodeExe "C:\path\to\node.exe"
+```
 
 ## Windows Background Startup
 
@@ -90,6 +96,12 @@ To start Codex Mobile Web when the Windows user logs in without showing a consol
 ```powershell
 cd C:\path\to\codex-mobile-web
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-codex-mobile-web-startup.ps1 -RunNow
+```
+
+If the Windows `PATH` node is older than Node.js 22, install the task with:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-codex-mobile-web-startup.ps1 -RunNow -NodeExe "C:\path\to\node.exe"
 ```
 
 This is the default mode. It registers a task named `Codex Mobile Web` with an `AtLogOn` trigger under the current Windows user. The task runs `wscript.exe start-codex-mobile-web-hidden.vbs`, which starts PowerShell with `-WindowStyle Hidden`, so it does not create a visible console window.
@@ -117,7 +129,7 @@ The task still uses your normal Codex data paths by passing the installing user'
 ```text
 USERPROFILE=<your Windows user profile>
 CODEX_HOME=<your Windows user profile>\.codex
-CODEX_MOBILE_RUNTIME_DIR=<your Windows user profile>\.codex-mobile-web
+CODEX_MOBILE_RUNTIME_DIR=<repo>\.runtime
 ```
 
 The task runs `wscript.exe` against `start-codex-mobile-web-hidden.vbs`, which then starts PowerShell with window style `Hidden` and waits for it. The PowerShell wrapper starts a standalone mux endpoint when shared-stream mode is required, then starts Mobile Web.
@@ -137,7 +149,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-codex-mobile-w
 The windowless launcher appends runtime logs to:
 
 ```text
-%USERPROFILE%\.codex-mobile-web\codex-mobile-web.startup.log
+<repo>\.runtime\codex-mobile-web.startup.log
 ```
 
 To remove the Windows login startup task:
@@ -213,8 +225,7 @@ Key source priority:
 1. `CODEX_MOBILE_KEY`
 2. `CODEX_MOBILE_KEY_FILE`
 3. Default runtime key file:
-   - Windows: `%USERPROFILE%\.codex-mobile-web\access_key`
-   - macOS: `$HOME/.codex-mobile-web/access_key`
+   - Windows/macOS: `<repo>/.runtime/access_key`
 
 If `CODEX_MOBILE_KEY` is not set and the key file does not exist, the server creates a durable random key on first start. The implementation uses 18 random bytes encoded as `base64url`, then writes the result to the key file with restrictive file permissions where the OS supports them.
 
@@ -229,35 +240,53 @@ The key is per machine. Do not reuse another person's key and do not commit it t
 ### Easiest Login Flow
 
 1. Start the server.
-2. Copy the generated access key from the machine running the server.
-3. Open `http://<computer-ip>:8787` on the phone/browser.
-4. Paste the key into the login page.
-5. After a successful login, the browser stores it in localStorage and a one-year cookie, so normal reloads do not ask again.
+2. Open the local connection page on the computer running the server:
+
+```text
+http://127.0.0.1:8787/connect
+```
+
+3. Scan the QR code with the phone. The QR opens `http://<computer-ip>:8787/#key=...`, so the phone can log in automatically without typing the access key.
+4. After a successful login, the browser stores it in localStorage and a one-year cookie, so normal reloads do not ask again.
+
+The `/connect` QR page is only available from the computer running Mobile Web. The QR uses a URL fragment for the key, so the access key is not sent back to the server as part of the page request or written to server logs.
+
+If the machine has multiple network interfaces and the auto-detected phone URL is not the one you want, set `CODEX_MOBILE_CONNECT_URL`, for example:
+
+```powershell
+$env:CODEX_MOBILE_CONNECT_URL = "http://192.168.1.25:8787"
+```
+
+Manual login is still available:
+
+1. Copy the generated access key from the machine running the server.
+2. Open `http://<computer-ip>:8787` on the phone/browser.
+3. Paste the key into the login page.
 
 Read the key:
 
 Windows PowerShell:
 
 ```powershell
-Get-Content "$env:USERPROFILE\.codex-mobile-web\access_key"
+Get-Content ".\.runtime\access_key"
 ```
 
 Copy the key directly to the Windows clipboard:
 
 ```powershell
-Get-Content "$env:USERPROFILE\.codex-mobile-web\access_key" | Set-Clipboard
+Get-Content ".\.runtime\access_key" | Set-Clipboard
 ```
 
 macOS:
 
 ```bash
-cat "$HOME/.codex-mobile-web/access_key"
+cat ./.runtime/access_key
 ```
 
 Copy the key directly to the macOS clipboard:
 
 ```bash
-cat "$HOME/.codex-mobile-web/access_key" | pbcopy
+cat ./.runtime/access_key | pbcopy
 ```
 
 If the key file does not exist yet, start the server once. It is created during startup.
@@ -304,8 +333,7 @@ The composer supports images and files.
 
 Default upload directory:
 
-- Windows: `%USERPROFILE%\.codex-mobile-web\uploads`
-- macOS: `$HOME/.codex-mobile-web/uploads`
+- Windows/macOS: `<repo>/.runtime/uploads`
 
 Environment overrides:
 
@@ -373,7 +401,7 @@ iOS/PWA 的横滑手势使用 Touch Events 路径处理；如果系统在横滑�
 - When message submission is slow or fails, the UI shows an explicit sending/failed state, keeps the text and attachments available for retry, and logs a compact client event to `/api/client-events` for diagnostics. Quota/rate-limit failures are normalized into a model-specific "额度不足，请切换模型后重试" message when the backend error text indicates an exhausted limit.
 - Composer drafts are saved in the browser per thread and per new-thread workspace. Text uses `localStorage`, attachments use IndexedDB when available, and the submitted draft is cleared only after a successful send.
 - The send button has a guarded click path and a short watchdog. If a tap does not submit or a request stalls, Mobile Web reports the condition without forcing a full session reload, reducing the "假死" feeling during network or app-server delays.
-- When a background thread transitions from running to completed/unread, Mobile Web can play a short local completion tone or haptic notification in the open browser session. Web Push remains the cross-device/background notification path.
+- When a thread transitions from running to completed, Mobile Web shows an in-page completion toast in the open browser session. It can also play a short local completion tone or haptic notification. Web Push remains the cross-device/background notification path.
 - The message input uses a `contenteditable` textbox instead of a native `textarea` to reduce the extra iOS browser input accessory toolbar. Enter sends; Shift+Enter inserts a newline.
 - The web app avoids programmatic composer focus after send, thread switch, refresh, and mobile foreground recovery. Mobile keyboards should open only after the user explicitly taps the message input.
 - 中文说明：重新安装 PWA 后，Web Push 按钮会在初始化时从隐藏状态恢复显示，并根据当前环境显示“启用通知”“发送测试通知”“需要 HTTPS”“不支持”或“通知已阻止”。如果按钮提示需要 HTTPS，请确认手机端通过 HTTPS 地址打开；如果提示已阻止，需要到系统/浏览器站点权限里重新允许通知。
@@ -600,7 +628,7 @@ This section summarizes the current integration behavior for someone cloning or 
 - Clicking an available update asks for confirmation and then runs a fast-forward-only update. It refuses to run when the current branch is not the configured branch, the working tree is dirty, or the local branch is ahead/diverged.
 - After a successful fast-forward, the server sends the HTTP response and exits after a short delay. The normal Windows hidden startup wrapper supervises the listener and starts it again from the updated files.
 - Manual starts such as `node server.js`, `npm start`, or a one-shot shell command do not include a supervisor. Those deployments apply the update, exit the old Node process, and then require the operator to manually restart the same service command.
-- The update action only changes tracked repository files. Runtime state such as `%USERPROFILE%\.codex-mobile-web\access_key`, uploads, VAPID keys, and subscriptions remain outside the repository and are not overwritten.
+- The update action only changes tracked repository files. Runtime state under `<repo>/.runtime`, such as `access_key`, uploads, VAPID keys, and subscriptions, remains untracked and is not overwritten.
 
 中文说明：
 
@@ -648,10 +676,10 @@ The bridge is implemented by `codex-app-server-mux.js`:
 3. The mux starts the real `codex app-server` as a child process over stdio.
 4. Codex Desktop stays connected to the mux over stdio.
 5. The mux also opens a loopback JSONL TCP server for Mobile Web.
-6. The mux writes an endpoint file under the Codex state directory:
+6. The mux writes an endpoint file under the Mobile Web runtime directory:
 
 ```text
-<CODEX_HOME>/app-server-mux/endpoint.json
+<repo>/.runtime/app-server-mux/endpoint.json
 ```
 
 7. Mobile Web detects that endpoint file and connects to the same mux-backed app-server stream.
@@ -697,7 +725,7 @@ This stops the mux PID recorded in the endpoint file before launching Desktop, s
 The mux writes its endpoint file here:
 
 ```text
-%USERPROFILE%\.codex\app-server-mux\endpoint.json
+<repo>\.runtime\app-server-mux\endpoint.json
 ```
 
 Mobile Web auto-detects that endpoint. If Mobile Web was already running before the mux was available, restart Mobile Web or call:
@@ -812,7 +840,7 @@ After launching Desktop with the shared launcher:
 1. Confirm the mux endpoint file exists:
 
 ```bash
-cat "$HOME/.codex/app-server-mux/endpoint.json"
+cat ./.runtime/app-server-mux/endpoint.json
 ```
 
 Expected shape:
@@ -835,7 +863,7 @@ Expected shape:
 2. Confirm the mux log exists and does not show fatal startup errors:
 
 ```bash
-tail -100 "$HOME/.codex/app-server-mux/mux.log"
+tail -100 ./.runtime/app-server-mux/mux.log
 ```
 
 3. Start Mobile Web:
@@ -895,9 +923,28 @@ Requirements:
 - Open Mobile Web through HTTPS. iOS Safari/PWA push does not work on plain LAN HTTP.
 - On iOS, add the HTTPS Mobile Web page to the Home Screen and open it from the Home Screen icon before enabling notifications.
 - Allow notifications in iOS when prompted.
-- Keep the Web Push runtime files local under `%USERPROFILE%\.codex-mobile-web`; do not commit them.
+- Keep the Web Push runtime files local under `<repo>/.runtime`; do not commit them.
 - No Apple Developer account is required for standards-based Web Push. Apple Push is contacted through the browser's Web Push subscription endpoint.
 - No public HTTP registration step is required. The only public-facing requirement is that the phone opens Mobile Web from a valid HTTPS origin.
+
+Windows local HTTPS example:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\new-local-https-cert.ps1 -RuntimeDir .\.runtime
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start-codex-mobile-web.ps1 -HostAddress 0.0.0.0 -Port 8787 -Https -RequireSharedAppServer
+```
+
+This creates local certificate files under `<repo>\.runtime\https`:
+
+- `codex-mobile-web.pfx`: server certificate used by Node.
+- `codex-mobile-web.pfx.pass`: local passphrase file used by Node.
+- `codex-mobile-local-ca.cer`: public CA certificate to install on the phone as a trusted CA.
+
+After the phone trusts `codex-mobile-local-ca.cer`, open `https://<windows-lan-ip>:8787/` or scan `https://127.0.0.1:8787/connect` from the computer. For startup, install the scheduled task with `-Https`:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-codex-mobile-web-startup.ps1 -Https -RunNow
+```
 
 Current Windows/Tailscale example:
 
@@ -917,16 +964,98 @@ Notification behavior:
 
 - Test notification title: `Codex Mobile Web`.
 - Turn-completed notification title: `<thread-title>`.
-- Turn-completed notification body: `This turn 已结束 · <local time>`.
+- Turn-completed notification body: `This turn completed - <local time>`.
+- Bot/webhook notifications show the event type, conversation title, a short detail line, and an optional `Open Mobile Web` link. They do not show the raw thread id as a separate line.
+- Bot/webhook notifications are also sent for actionable approval/input requests such as command approval, file-change approval, permission approval, and user input requests.
 - Turn-completed notifications bind `turn/started` metadata by turn id, then reuse that thread id and title on `turn/completed`. This avoids a completion notification from one shared-thread stream being labeled with another thread's title.
 - Clicking a notification opens Mobile Web and switches to the relevant thread when the thread id is available. The service worker sends a `codex-open-thread` message to an already-open Mobile Web window, so an installed iOS/PWA session does not have to rely on a full browser navigation to change threads.
 - 中文说明：通知 payload 会带目标线程 ID。 如果 Mobile Web 已经打开，service worker 会聚焦现有窗口并把目标线程 ID 发给前端，前端收到后直接保存当前线程并调用线程详情加载接口；如果没有现有窗口，则先打开 `/`，再把目标线程 ID 通过消息传给新窗口。这样点击 Web Push 后应进入对应线程，同时减少移动端 PWA 把 `/?thread=...` 当成另一个启动窗口的机会。
 - 中文说明：任务完成通知的标题直接使用完成任务所在的线程名，正文只显示完成状态和本地时间。服务端会在 `turn/started` 时记录 turn id 对应的线程 id 和标题，在 `turn/completed` 时复用这份绑定，避免一个线程的完成事件被标成另一个线程。
 
+## WeChat / WeCom Webhook Notifications
+
+For completion notifications without HTTPS or browser push permission, configure an outbound webhook. The safest supported WeChat-family option is an official WeCom group robot webhook. Personal WeChat account bots are not recommended because they depend on unofficial login/protocol behavior and can be rate-limited or blocked.
+
+Create `<repo>/.runtime/notify.json`:
+
+```json
+{
+  "type": "wecom",
+  "webhookUrl": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=REPLACE_WITH_ROBOT_KEY",
+  "baseUrl": "http://192.168.1.100:8787"
+}
+```
+
+`baseUrl` is optional. When set, the webhook message includes an `Open Mobile Web` link without embedding the access key.
+
+Test from the computer:
+
+```powershell
+$key = Get-Content .\.runtime\access_key
+Invoke-RestMethod -Uri http://127.0.0.1:8787/api/notify/test -Method Post -Headers @{"x-codex-mobile-key"=$key} -Body "{}" -ContentType "application/json"
+```
+
+Webhook config can also be provided through environment variables:
+
+- `CODEX_MOBILE_NOTIFY_WEBHOOK_URL`
+- `CODEX_MOBILE_WECHAT_WEBHOOK_URL`
+- `CODEX_MOBILE_NOTIFY_WEBHOOK_TYPE=wecom`
+- `CODEX_MOBILE_NOTIFY_BASE_URL`
+- `CODEX_MOBILE_NOTIFY_DISABLED=1`
+
+If `type` is omitted, URLs under `qyapi.weixin.qq.com/cgi-bin/webhook/send` are treated as WeCom robot webhooks. Other URLs receive a generic JSON payload.
+
+OpeniLink / iLink Hub personal WeChat bot example:
+
+```json
+{
+  "type": "openilink",
+  "hubUrl": "http://127.0.0.1:3000",
+  "appToken": "REPLACE_WITH_OPENILINK_APP_TOKEN",
+  "toUserId": "wxid_or_openilink_user_id",
+  "contextToken": "REPLACE_WITH_CONTEXT_TOKEN",
+  "baseUrl": "http://192.168.1.100:8787"
+}
+```
+
+This sends `POST <hubUrl>/bot/v1/messages/send` with a bearer token and a text body. iLink-style personal WeChat bots usually need a `contextToken` captured from a recent incoming message/conversation. A simple binding flow is to send a message such as `/bind codex` to the bot, then copy the resulting user id/context token into `.runtime/notify.json`.
+
+Built-in iLink binding page:
+
+```text
+http://127.0.0.1:8787/notify/setup/ilink
+```
+
+The page starts an iLink QR login session, shows the QR code, then waits for a new incoming message from the WeChat account that should receive notifications. You can send any short message to the bot. The page also shows an optional exact bind command such as:
+
+```text
+/bind codex 483921
+```
+
+After the bot login succeeds, send any message, or the displayed bind command, to the bot from the personal WeChat account that should receive Codex notifications. Mobile Web polls iLink `getupdates`, skips the initial backlog, captures the first new incoming message `from_user_id` and `context_token`, and writes the finished config to `<repo>/.runtime/notify.json`.
+
+The direct iLink config produced by the setup page looks like:
+
+```json
+{
+  "type": "openilink",
+  "ilinkBaseUrl": "https://ilinkai.weixin.qq.com",
+  "accountId": "ilink_bot_id",
+  "botToken": "bot_token",
+  "toUserId": "wxid_or_ilink_user_id",
+  "contextToken": "context_token",
+  "baseUrl": "http://192.168.1.100:8787"
+}
+```
+
+The setup page and setup APIs are restricted to local requests from the computer running Mobile Web.
+
+For iLink personal WeChat notifications, Mobile Web sends the notification summary and the Mobile Web URL as separate text messages. The second message contains only the URL so WeChat clients are more likely to render it as a tappable link.
+
 VAPID details:
 
-- VAPID keys are generated automatically and stored in `%USERPROFILE%\.codex-mobile-web\web-push-vapid.json`.
-- Subscriptions are stored in `%USERPROFILE%\.codex-mobile-web\web-push-subscriptions.json`.
+- VAPID keys are generated automatically and stored in `<repo>/.runtime/web-push-vapid.json`.
+- Subscriptions are stored in `<repo>/.runtime/web-push-subscriptions.json`.
 - `CODEX_MOBILE_PUSH_SUBJECT` can override the VAPID subject.
 - Do not use a `localhost` VAPID subject for Apple Push. Apple can reject it with `BadJwtToken`; the default subject is a non-localhost contact URI.
 - The generated VAPID private key and browser subscription endpoints are local runtime state. They must not be committed to a public repository, pasted into issues, or copied into shared handoff files.
@@ -936,10 +1065,29 @@ VAPID details:
 | Variable | Purpose |
 | --- | --- |
 | `CODEX_HOME` | Codex state directory. Defaults to user home `.codex` in `server.js` and `codex-app-server-mux.js`. |
+| `CODEX_MOBILE_RUNTIME_DIR` | Mobile Web runtime directory. Defaults to `<repo>/.runtime`; stores access keys, logs, uploads, push state, npm cache, and mux runtime files. |
 | `CODEX_MOBILE_HOST` | Web server bind host. Use `0.0.0.0` for phone access. |
 | `CODEX_MOBILE_PORT` | Web server port, default `8787`. |
+| `CODEX_MOBILE_HTTPS` | Serve Mobile Web over HTTPS when set to `1`, `true`, `yes`, or `on`. |
+| `CODEX_MOBILE_HTTPS_PFX_FILE` | HTTPS PFX certificate path. Defaults to `<repo>/.runtime/https/codex-mobile-web.pfx`. |
+| `CODEX_MOBILE_HTTPS_PASSPHRASE_FILE` | HTTPS PFX/key passphrase file. Defaults to `<repo>/.runtime/https/codex-mobile-web.pfx.pass`. |
+| `CODEX_MOBILE_HTTPS_CERT_FILE` | Optional PEM certificate path when not using PFX. |
+| `CODEX_MOBILE_HTTPS_KEY_FILE` | Optional PEM private key path when not using PFX. |
+| `CODEX_MOBILE_HTTPS_CA_CERT_FILE` | Public local CA certificate exposed at `/cert/ca.cer` when present. Defaults to `<repo>/.runtime/https/codex-mobile-local-ca.cer`. |
+| `CODEX_MOBILE_NOTIFY_CONFIG_FILE` | Notification webhook config file. Defaults to `<repo>/.runtime/notify.json`. |
+| `CODEX_MOBILE_NOTIFY_WEBHOOK_URL` | Outbound completion notification webhook URL. |
+| `CODEX_MOBILE_WECHAT_WEBHOOK_URL` | Alias for `CODEX_MOBILE_NOTIFY_WEBHOOK_URL`, useful for WeCom robot webhooks. |
+| `CODEX_MOBILE_NOTIFY_WEBHOOK_TYPE` | Webhook payload type, `wecom` or `generic`. WeCom URLs are auto-detected. |
+| `CODEX_MOBILE_NOTIFY_BASE_URL` | Optional Mobile Web base URL included in webhook messages, without access key. |
+| `CODEX_MOBILE_NOTIFY_DISABLED` | Disable webhook notifications when set to `1`, `true`, `yes`, or `on`. |
+| `CODEX_MOBILE_ILINK_HUB_URL` | OpeniLink/iLink Hub base URL for personal WeChat bot notifications. |
+| `CODEX_MOBILE_ILINK_APP_TOKEN` | OpeniLink/iLink app token used as `Authorization: Bearer <token>`. |
+| `CODEX_MOBILE_ILINK_TO_USER_ID` | Target personal WeChat user id known to the iLink adapter. |
+| `CODEX_MOBILE_ILINK_CONTEXT_TOKEN` | iLink context token for the target conversation. |
 | `CODEX_MOBILE_RESERVED_PORTS` | Comma-separated ports skipped by `start-codex-shared-mobile-macos.sh` auto mode, default `8797`. Use this when other local Agent web apps reserve fixed ports. |
 | `CODEX_MOBILE_CODEX_EXE` | Codex CLI executable path/name. |
+| `CODEX_MOBILE_NODE_EXE` | Node.js executable path/name. Windows launchers also accept `-NodeExe`; Node.js `>=22` is required. |
+| `CODEX_MOBILE_CONNECT_URL` | Optional base URL encoded into the `/connect` QR code, useful when auto-detected LAN IP is not the phone route. |
 | `CODEX_MOBILE_DISABLE_UPDATE_CHECK` | Disable startup/browser Git update checks when set to `1`, `true`, `yes`, or `on`. |
 | `CODEX_MOBILE_UPDATE_REMOTE` | Git remote used by the self-update check, default `origin`. |
 | `CODEX_MOBILE_UPDATE_BRANCH` | Git branch used by the self-update check, default `main`. |
@@ -1001,7 +1149,7 @@ VAPID details:
 3. If strict shared-stream mode is enabled, check that the mux endpoint file exists:
 
 ```text
-%USERPROFILE%\.codex\app-server-mux\endpoint.json
+<repo>\.runtime\app-server-mux\endpoint.json
 ```
 
 4. If the endpoint points to an old mux after code changes, fully quit Desktop and use `-ForceRestartMux`.
@@ -1030,7 +1178,7 @@ VAPID details:
 
 ## Safety Notes
 
-- Do not commit `.codex`, `.codex-mobile-web`, access keys, uploaded files, logs, or local binaries.
+- Do not commit `.codex`, `.runtime`, access keys, uploaded files, logs, or local binaries.
 - Do not bind to `0.0.0.0` on an untrusted network unless auth is enabled and the network exposure is intentional.
 - Do not expose this server directly to the public internet.
 - Do not patch a system Codex Desktop installation. Use reversible launchers or environment variables.

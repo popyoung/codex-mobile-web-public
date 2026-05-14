@@ -22,7 +22,7 @@ test("mobile viewport and early guards disable page zoom", () => {
 });
 
 test("public app shell cache advances after frontend visibility changes", () => {
-  assert.match(swJs, /codex-mobile-shell-v45/);
+  assert.match(swJs, /codex-mobile-shell-v46/);
   assert.match(swJs, /"\/api-client\.js"/);
   assert.match(swJs, /"\/runtime-settings\.js"/);
   assert.match(swJs, /"\/draft-store\.js"/);
@@ -37,4 +37,11 @@ test("push notification control stays hidden when the browser cannot enable it",
   assert.doesNotMatch(appJs, /Notifications unsupported/);
   assert.match(appJs, /const hideButton = \(\) => \{/);
   assert.match(appJs, /if \(!window\.isSecureContext\) \{[\s\S]*hideButton\(\);[\s\S]*return;[\s\S]*\}/);
+});
+
+test("turn completion can surface an in-page toast without push support", () => {
+  assert.match(indexHtml, /id="completionToast"/);
+  assert.match(stylesCss, /\.completion-toast\.visible/);
+  assert.match(appJs, /function showCompletionToast\(threadId, threadName\)/);
+  assert.match(appJs, /method === "turn\/completed"[\s\S]*showCompletionAlert/);
 });

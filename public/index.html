@@ -188,6 +188,17 @@
     </main>
   </div>
 
+  <div id="completionToast" class="completion-toast hidden" role="status" aria-live="polite" data-thread-id="">
+    <button class="completion-toast-body" type="button" data-completion-toast-open>
+      <span class="completion-toast-dot" aria-hidden="true"></span>
+      <span class="completion-toast-text">
+        <span id="completionToastTitle" class="completion-toast-title"></span>
+        <span id="completionToastBody" class="completion-toast-message"></span>
+      </span>
+    </button>
+    <button class="completion-toast-close" type="button" data-completion-toast-close aria-label="Close">x</button>
+  </div>
+
   <div id="threadActionSheet" class="thread-action-sheet hidden" role="dialog" aria-labelledby="threadActionTitle">
     <div class="thread-action-panel">
       <div id="threadActionTitle" class="thread-action-title">Session</div>
@@ -208,11 +219,11 @@
     </form>
   </div>
 
-  <script src="/api-client.js"></script>
-  <script src="/runtime-settings.js"></script>
-  <script src="/draft-store.js"></script>
-  <script src="/markdown-renderer.js"></script>
-  <script src="/app.js"></script>
+  <script src="/api-client.js?v=47"></script>
+  <script src="/runtime-settings.js?v=47"></script>
+  <script src="/draft-store.js?v=47"></script>
+  <script src="/markdown-renderer.js?v=47"></script>
+  <script src="/app.js?v=47"></script>
   <script>
     (function () {
       function ready(fn) {

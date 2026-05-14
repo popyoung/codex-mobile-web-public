@@ -1,28 +1,46 @@
 "use strict";
 
 const http = require("node:http");
+const https = require("node:https");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const os = require("node:os");
 const { spawn, spawnSync } = require("node:child_process");
 const net = require("node:net");
 const webPush = require("web-push");
+const QRCode = require("qrcode");
+
+let SQLiteDatabaseSync = null;
+try {
+  ({ DatabaseSync: SQLiteDatabaseSync } = require("node:sqlite"));
+} catch (_) {
+  SQLiteDatabaseSync = null;
+}
 
 const APP_ROOT = __dirname;
 const PUBLIC_ROOT = path.join(APP_ROOT, "public");
 const USER_HOME = process.env.USERPROFILE || process.env.HOME || process.cwd();
-const RUNTIME_ROOT = process.env.CODEX_MOBILE_RUNTIME_DIR || path.join(USER_HOME, ".codex-mobile-web");
+const RUNTIME_ROOT = process.env.CODEX_MOBILE_RUNTIME_DIR || path.join(APP_ROOT, ".runtime");
 const CODEX_HOME = process.env.CODEX_HOME || path.join(USER_HOME, ".codex");
 const STATE_DB = path.join(CODEX_HOME, "state_5.sqlite");
 const SESSIONS_DIR = path.join(CODEX_HOME, "sessions");
 const ARCHIVED_SESSIONS_DIR = path.join(CODEX_HOME, "archived_sessions");
 const CODEX_EXE = process.env.CODEX_MOBILE_CODEX_EXE || "codex";
-const MUX_ENDPOINT_FILE = process.env.CODEX_MOBILE_MUX_ENDPOINT_FILE || path.join(CODEX_HOME, "app-server-mux", "endpoint.json");
+const MUX_ENDPOINT_FILE = process.env.CODEX_MOBILE_MUX_ENDPOINT_FILE || path.join(RUNTIME_ROOT, "app-server-mux", "endpoint.json");
 const EXTERNAL_APP_SERVER_WS = process.env.CODEX_MOBILE_APP_SERVER_WS || "";
 const EXTERNAL_APP_SERVER_TCP = process.env.CODEX_MOBILE_APP_SERVER_TCP || "";
 const REQUIRE_SHARED_APP_SERVER = /^(1|true|yes|on)$/i.test(process.env.CODEX_MOBILE_REQUIRE_SHARED_APP_SERVER || "");
 const HOST = process.env.CODEX_MOBILE_HOST || "0.0.0.0";
 const PORT = Number(process.env.CODEX_MOBILE_PORT || "8787");
+const HTTPS_ENABLED = /^(1|true|yes|on)$/i.test(process.env.CODEX_MOBILE_HTTPS || "");
+const HTTPS_PFX_FILE = process.env.CODEX_MOBILE_HTTPS_PFX_FILE || path.join(RUNTIME_ROOT, "https", "codex-mobile-web.pfx");
+const HTTPS_PASSPHRASE_FILE = process.env.CODEX_MOBILE_HTTPS_PASSPHRASE_FILE || path.join(RUNTIME_ROOT, "https", "codex-mobile-web.pfx.pass");
+const HTTPS_CERT_FILE = process.env.CODEX_MOBILE_HTTPS_CERT_FILE || path.join(RUNTIME_ROOT, "https", "codex-mobile-web.crt");
+const HTTPS_KEY_FILE = process.env.CODEX_MOBILE_HTTPS_KEY_FILE || path.join(RUNTIME_ROOT, "https", "codex-mobile-web.key");
+const HTTPS_CA_CERT_FILE = process.env.CODEX_MOBILE_HTTPS_CA_CERT_FILE || path.join(RUNTIME_ROOT, "https", "codex-mobile-local-ca.cer");
+const SERVER_PROTOCOL = HTTPS_ENABLED ? "https" : "http";
+const CONNECT_PUBLIC_URL = process.env.CODEX_MOBILE_CONNECT_URL || "";
 const APP_VERSION = readPackageVersion();
 const APP_UPDATE_REMOTE = process.env.CODEX_MOBILE_UPDATE_REMOTE || "origin";
 const APP_UPDATE_BRANCH = process.env.CODEX_MOBILE_UPDATE_BRANCH || "main";
@@ -39,6 +57,22 @@ const PUSH_SUBSCRIPTIONS_FILE = process.env.CODEX_MOBILE_PUSH_SUBSCRIPTIONS_FILE
 const DEFAULT_PUSH_SUBJECT = "mailto:codex-mobile-web@example.com";
 const PUSH_SUBJECT = normalizePushSubject(process.env.CODEX_MOBILE_PUSH_SUBJECT || DEFAULT_PUSH_SUBJECT);
 const PUSH_TTL_SECONDS = Math.max(30, Number(process.env.CODEX_MOBILE_PUSH_TTL_SECONDS || "3600"));
+const NOTIFY_CONFIG_FILE = process.env.CODEX_MOBILE_NOTIFY_CONFIG_FILE || path.join(RUNTIME_ROOT, "notify.json");
+const NOTIFY_WEBHOOK_URL = process.env.CODEX_MOBILE_NOTIFY_WEBHOOK_URL || process.env.CODEX_MOBILE_WECHAT_WEBHOOK_URL || "";
+const NOTIFY_WEBHOOK_TYPE = process.env.CODEX_MOBILE_NOTIFY_WEBHOOK_TYPE || process.env.CODEX_MOBILE_WECHAT_WEBHOOK_TYPE || "";
+const NOTIFY_BASE_URL = process.env.CODEX_MOBILE_NOTIFY_BASE_URL || "";
+const NOTIFY_LINK_AUTH = process.env.CODEX_MOBILE_NOTIFY_LINK_AUTH || "";
+const NOTIFY_DISABLED = /^(1|true|yes|on)$/i.test(process.env.CODEX_MOBILE_NOTIFY_DISABLED || "");
+const NOTIFY_TIMEOUT_MS = Math.max(1000, Number(process.env.CODEX_MOBILE_NOTIFY_TIMEOUT_MS || "8000"));
+const ILINK_HUB_URL = process.env.CODEX_MOBILE_ILINK_HUB_URL || process.env.CODEX_MOBILE_OPENILINK_HUB_URL || "";
+const ILINK_APP_TOKEN = process.env.CODEX_MOBILE_ILINK_APP_TOKEN || process.env.CODEX_MOBILE_OPENILINK_APP_TOKEN || "";
+const ILINK_BOT_TOKEN = process.env.CODEX_MOBILE_ILINK_BOT_TOKEN || process.env.CODEX_MOBILE_OPENILINK_BOT_TOKEN || "";
+const ILINK_API_BASE_URL = process.env.CODEX_MOBILE_ILINK_API_BASE_URL || process.env.CODEX_MOBILE_OPENILINK_API_BASE_URL || "";
+const ILINK_ACCOUNT_ID = process.env.CODEX_MOBILE_ILINK_ACCOUNT_ID || process.env.CODEX_MOBILE_OPENILINK_ACCOUNT_ID || "";
+const ILINK_TO_USER_ID = process.env.CODEX_MOBILE_ILINK_TO_USER_ID || process.env.CODEX_MOBILE_OPENILINK_TO_USER_ID || "";
+const ILINK_CONTEXT_TOKEN = process.env.CODEX_MOBILE_ILINK_CONTEXT_TOKEN || process.env.CODEX_MOBILE_OPENILINK_CONTEXT_TOKEN || "";
+const ILINK_DEFAULT_API_BASE_URL = process.env.CODEX_MOBILE_ILINK_DEFAULT_API_BASE_URL || "https://ilinkai.weixin.qq.com";
+const ILINK_SETUP_SESSION_TTL_MS = Math.max(60_000, Number(process.env.CODEX_MOBILE_ILINK_SETUP_TTL_MS || String(10 * 60 * 1000)));
 const MOBILE_WEB_LOG_FILE = process.env.CODEX_MOBILE_WEB_LOG_FILE || path.join(RUNTIME_ROOT, "logs", "mobile-web.log");
 const MOBILE_WEB_LOG_MAX_BYTES = Math.max(
   1024 * 1024,
@@ -138,6 +172,7 @@ let pushSubscriptionsCache = null;
 const recentMessageSubmissions = new Map();
 const pushObservedTurns = new Map();
 const pushSentTurns = new Map();
+const ilinkSetupSessions = new Map();
 const SERVER_REQUEST_METHODS = new Set([
   "item/commandExecution/requestApproval",
   "item/fileChange/requestApproval",
@@ -178,6 +213,14 @@ function readPackageVersion() {
     return String(pkg.version || "0.0.0");
   } catch (_) {
     return "0.0.0";
+  }
+}
+
+function readOptionalTextFile(file) {
+  try {
+    return fs.readFileSync(file, "utf8").trim();
+  } catch (_) {
+    return "";
   }
 }
 
@@ -251,7 +294,106 @@ function parseCookies(header) {
 }
 
 function getUrl(req) {
-  return new URL(req.url, `http://${req.headers.host || "localhost"}`);
+  const protocol = req.socket && req.socket.encrypted ? "https" : "http";
+  return new URL(req.url, `${protocol}://${req.headers.host || "localhost"}`);
+}
+
+function normalizeIpAddress(value) {
+  let text = String(value || "").trim().toLowerCase();
+  if (!text) return "";
+  if (text.startsWith("::ffff:")) text = text.slice("::ffff:".length);
+  if (text.startsWith("[") && text.endsWith("]")) text = text.slice(1, -1);
+  return text;
+}
+
+function localInterfaceAddresses() {
+  const out = new Set(["127.0.0.1", "::1", "localhost"]);
+  for (const entries of Object.values(os.networkInterfaces())) {
+    for (const entry of entries || []) {
+      if (entry && entry.address) out.add(normalizeIpAddress(entry.address));
+    }
+  }
+  return out;
+}
+
+function isLocalRequest(req) {
+  const remote = normalizeIpAddress(req.socket && req.socket.remoteAddress);
+  return localInterfaceAddresses().has(remote);
+}
+
+function isUsablePhoneHost(hostname) {
+  const host = normalizeIpAddress(hostname);
+  return Boolean(host)
+    && host !== "localhost"
+    && host !== "127.0.0.1"
+    && host !== "::1"
+    && host !== "0.0.0.0"
+    && host !== "::";
+}
+
+function networkAddressCandidates() {
+  const candidates = [];
+  for (const [name, entries] of Object.entries(os.networkInterfaces())) {
+    for (const entry of entries || []) {
+      if (!entry || entry.internal || entry.family !== "IPv4" || !entry.address) continue;
+      if (/^169\.254\./.test(entry.address)) continue;
+      candidates.push({
+        address: entry.address,
+        name: String(name || ""),
+      });
+    }
+  }
+  return candidates;
+}
+
+function isPreferredOverlayInterface(candidate) {
+  const name = String(candidate && candidate.name || "").toLowerCase();
+  const address = String(candidate && candidate.address || "");
+  return /^et[_-]/.test(name)
+    || /easytier|tailscale|zerotier|wireguard|\bwg\b|\btun\b|\btap\b|\bvpn\b/.test(name)
+    || /^10\.144\.144\./.test(address);
+}
+
+function lanAddressForPhone() {
+  const candidates = networkAddressCandidates();
+  return (candidates.find(isPreferredOverlayInterface) || {}).address
+    || (candidates.find((entry) => /^192\.168\./.test(entry.address)) || {}).address
+    || (candidates.find((entry) => /^10\./.test(entry.address)) || {}).address
+    || (candidates.find((entry) => /^172\.(1[6-9]|2\d|3[0-1])\./.test(entry.address)) || {}).address
+    || (candidates[0] || {}).address
+    || "127.0.0.1";
+}
+
+function connectBaseUrl(req) {
+  if (CONNECT_PUBLIC_URL) return CONNECT_PUBLIC_URL.replace(/\/+$/, "");
+  const requestUrl = getUrl(req);
+  if (isUsablePhoneHost(requestUrl.hostname)) {
+    return `${requestUrl.protocol}//${requestUrl.host}`;
+  }
+  return `${SERVER_PROTOCOL}://${lanAddressForPhone()}:${PORT}`;
+}
+
+function mobileConnectUrl(req) {
+  const base = connectBaseUrl(req);
+  if (DISABLE_AUTH) return `${base}/`;
+  try {
+    const url = new URL(`${base}/api/connect/login`);
+    const hash = new URLSearchParams({ key: AUTH_KEY });
+    url.hash = hash.toString();
+    return url.href;
+  } catch (_) {
+    return `${base}/#key=${encodeURIComponent(AUTH_KEY)}`;
+  }
+}
+
+function escapeHtml(value) {
+  return String(value || "").replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    "\"": "&quot;",
+    "'": "&#39;",
+  }[char]));
 }
 
 function isAuthorized(req) {
@@ -826,6 +968,37 @@ function filterVisibleThreads(result, globalState = readGlobalState()) {
   return out;
 }
 
+function readStateDbRows(query, options = {}) {
+  if (!fs.existsSync(STATE_DB)) return [];
+  if (SQLiteDatabaseSync) {
+    let db = null;
+    try {
+      db = new SQLiteDatabaseSync(STATE_DB, { readOnly: true });
+      const rows = db.prepare(query).all();
+      return Array.isArray(rows) ? rows : [];
+    } catch (_) {
+      // Fall through to sqlite3 CLI for older or unusual Node builds.
+    } finally {
+      try {
+        if (db) db.close();
+      } catch (_) {}
+    }
+  }
+  try {
+    const result = spawnSync("sqlite3", ["-json", STATE_DB, query], {
+      encoding: "utf8",
+      timeout: Math.max(1000, Number(options.timeoutMs) || 5000),
+      windowsHide: true,
+      maxBuffer: Math.max(1024 * 1024, Number(options.maxBuffer) || 1024 * 1024),
+    });
+    if (result.error || result.status !== 0) return [];
+    const rows = JSON.parse(result.stdout || "[]");
+    return Array.isArray(rows) ? rows : [];
+  } catch (_) {
+    return [];
+  }
+}
+
 function mergeThreadStateFromStateDb(threads) {
   if (!Array.isArray(threads) || !threads.length || !fs.existsSync(STATE_DB)) return threads;
   const ids = Array.from(new Set(threads.map((thread) => String(thread && thread.id || "").trim()).filter(Boolean)));
@@ -837,14 +1010,7 @@ function mergeThreadStateFromStateDb(threads) {
     `where id in (${inClause});`,
   ].join(" ");
   try {
-    const result = spawnSync("sqlite3", ["-json", STATE_DB, query], {
-      encoding: "utf8",
-      timeout: 5000,
-      windowsHide: true,
-      maxBuffer: 1024 * 1024,
-    });
-    if (result.error || result.status !== 0) return threads;
-    const rows = JSON.parse(result.stdout || "[]");
+    const rows = readStateDbRows(query);
     if (!Array.isArray(rows) || !rows.length) return threads;
     const stateById = new Map();
     const archivedIds = archivedSessionThreadIds();
@@ -2265,6 +2431,17 @@ function shortIdentifier(value) {
   return `${text.slice(0, 8)}...${text.slice(-4)}`;
 }
 
+function looksLikeThreadIdentifier(value) {
+  const text = String(value || "").trim();
+  return /^[0-9a-f]{8}\.\.\.[0-9a-f]{4}$/i.test(text)
+    || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text);
+}
+
+function notificationConversationTitle(value) {
+  const title = compactOneLine(value, 120);
+  return title && !looksLikeThreadIdentifier(title) ? title : "Codex Mobile Web";
+}
+
 function pushTimestamp(ms = Date.now()) {
   const time = Number.isFinite(ms) && ms > 0 ? ms : Date.now();
   try {
@@ -2280,6 +2457,727 @@ function pushTimestamp(ms = Date.now()) {
   } catch (_) {
     return new Date(time).toISOString();
   }
+}
+
+function notifyConfigRaw() {
+  const fileConfig = readJsonFile(NOTIFY_CONFIG_FILE, {});
+  return fileConfig && typeof fileConfig === "object" && !Array.isArray(fileConfig) ? fileConfig : {};
+}
+
+function notifyConfigDisabled(value) {
+  if (value === true) return true;
+  return /^(1|true|yes|on)$/i.test(String(value || ""));
+}
+
+function normalizeNotifyWebhookType(value, webhookUrl = "") {
+  const type = String(value || "").trim().toLowerCase();
+  if (type === "wecom" || type === "wechat-work" || type === "wxwork" || type === "qiyeweixin") return "wecom";
+  if (type === "ilink" || type === "openilink" || type === "ilink-hub") return "openilink";
+  if (type === "generic" || type === "json") return "generic";
+  return /qyapi\.weixin\.qq\.com\/cgi-bin\/webhook\/send/i.test(String(webhookUrl || ""))
+    ? "wecom"
+    : "generic";
+}
+
+function notifyConfig() {
+  const fileConfig = notifyConfigRaw();
+  const webhookUrl = String(NOTIFY_WEBHOOK_URL
+    || fileConfig.wecomWebhookUrl
+    || fileConfig.wechatWebhookUrl
+    || fileConfig.webhookUrl
+    || "").trim();
+  const disabled = NOTIFY_DISABLED || notifyConfigDisabled(fileConfig.disabled);
+  const ilink = fileConfig.ilink && typeof fileConfig.ilink === "object" ? fileConfig.ilink : {};
+  const hubUrl = String(ILINK_HUB_URL || fileConfig.hubUrl || fileConfig.openilinkHubUrl || ilink.hubUrl || "").trim();
+  const appToken = String(ILINK_APP_TOKEN || fileConfig.appToken || fileConfig.openilinkAppToken || ilink.appToken || "").trim();
+  const botToken = String(ILINK_BOT_TOKEN || fileConfig.botToken || fileConfig.openilinkBotToken || ilink.botToken || "").trim();
+  const ilinkBaseUrl = String(ILINK_API_BASE_URL || fileConfig.ilinkBaseUrl || fileConfig.openilinkBaseUrl || ilink.apiBaseUrl || ilink.baseurl || ilink.baseUrl || ILINK_DEFAULT_API_BASE_URL).trim();
+  const accountId = String(ILINK_ACCOUNT_ID || fileConfig.accountId || fileConfig.ilinkBotId || fileConfig.openilinkBotId || ilink.accountId || ilink.ilinkBotId || "").trim();
+  const toUserId = String(ILINK_TO_USER_ID || fileConfig.toUserId || fileConfig.openilinkToUserId || ilink.toUserId || "").trim();
+  const contextToken = String(ILINK_CONTEXT_TOKEN || fileConfig.contextToken || fileConfig.openilinkContextToken || ilink.contextToken || "").trim();
+  let type = normalizeNotifyWebhookType(NOTIFY_WEBHOOK_TYPE || fileConfig.type, webhookUrl);
+  if (type === "generic" && !webhookUrl && hubUrl) type = "openilink";
+  if (type === "generic" && !webhookUrl && botToken) type = "openilink";
+  const openilinkHubConfigured = Boolean(hubUrl && appToken && toUserId && contextToken);
+  const openilinkDirectConfigured = Boolean(botToken && toUserId && contextToken);
+  const openilinkConfigured = openilinkHubConfigured || openilinkDirectConfigured;
+  const webhookConfigured = Boolean(webhookUrl);
+  const configured = type === "openilink" ? openilinkConfigured : webhookConfigured;
+  const linkAuth = String(NOTIFY_LINK_AUTH || fileConfig.linkAuth || "").trim().toLowerCase();
+  return {
+    configured,
+    enabled: configured && !disabled,
+    disabled,
+    type,
+    webhookUrl,
+    hubUrl,
+    appToken,
+    botToken,
+    ilinkBaseUrl,
+    accountId,
+    toUserId,
+    contextToken,
+    baseUrl: String(NOTIFY_BASE_URL || fileConfig.baseUrl || CONNECT_PUBLIC_URL || "").trim(),
+    linkAuth,
+    timeoutMs: Math.max(1000, Number(fileConfig.timeoutMs || NOTIFY_TIMEOUT_MS)),
+  };
+}
+
+function notifyPublicStatus() {
+  const config = notifyConfig();
+  return {
+    supported: true,
+    configured: config.configured,
+    enabled: config.enabled,
+    type: config.configured ? config.type : "",
+  };
+}
+
+function notificationExternalUrl(threadId, config = notifyConfig()) {
+  const base = String(config.baseUrl || "").trim().replace(/\/+$/, "");
+  if (!base) return "";
+  try {
+    const url = new URL(notificationUrlForThread(threadId), `${base}/`);
+    if (!DISABLE_AUTH && config.linkAuth === "fragment") {
+      const params = new URLSearchParams(url.hash && url.hash.startsWith("#") ? url.hash.slice(1) : "");
+      params.set("key", AUTH_KEY);
+      url.hash = params.toString();
+    }
+    return url.href;
+  } catch (_) {
+    return "";
+  }
+}
+
+function postJson(urlString, payload, timeoutMs = NOTIFY_TIMEOUT_MS) {
+  return postJsonWithHeaders(urlString, payload, timeoutMs);
+}
+
+function postJsonWithHeaders(urlString, payload, timeoutMs = NOTIFY_TIMEOUT_MS, extraHeaders = {}) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try {
+      parsed = new URL(String(urlString || ""));
+    } catch (_) {
+      reject(new Error("Invalid notification webhook URL"));
+      return;
+    }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      reject(new Error("Notification webhook URL must be http or https"));
+      return;
+    }
+    const body = JSON.stringify(payload);
+    const client = parsed.protocol === "https:" ? https : http;
+    const req = client.request({
+      method: "POST",
+      hostname: parsed.hostname,
+      port: parsed.port || undefined,
+      path: `${parsed.pathname}${parsed.search}`,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Length": Buffer.byteLength(body),
+        "User-Agent": `codex-mobile-web/${APP_VERSION}`,
+        ...extraHeaders,
+      },
+    }, (res) => {
+      const chunks = [];
+      let total = 0;
+      res.on("data", (chunk) => {
+        total += chunk.length;
+        if (total <= 64 * 1024) chunks.push(chunk);
+      });
+      res.on("end", () => {
+        const responseBody = Buffer.concat(chunks).toString("utf8");
+        const statusCode = Number(res.statusCode || 0);
+        if (statusCode < 200 || statusCode >= 300) {
+          const err = new Error(`Notification webhook returned HTTP ${statusCode}`);
+          err.statusCode = statusCode;
+          err.body = responseBody.slice(0, 500);
+          reject(err);
+          return;
+        }
+        resolve({ statusCode, body: responseBody });
+      });
+    });
+    req.setTimeout(Math.max(1000, Number(timeoutMs) || NOTIFY_TIMEOUT_MS), () => {
+      req.destroy(new Error("Notification webhook timed out"));
+    });
+    req.on("error", reject);
+    req.write(body);
+    req.end();
+  });
+}
+
+function notifyMessageFromPayload(payload, meta = {}, config = notifyConfig()) {
+  const data = payload && payload.data ? payload.data : {};
+  const threadId = String(data.threadId || meta.threadId || "");
+  const completedAt = Number(data.completedAt || meta.completedAt || Date.now());
+  return {
+    kind: "turn_completed",
+    heading: "Codex turn completed",
+    title: notificationConversationTitle((payload && payload.title) || meta.threadTitle),
+    body: compactOneLine((payload && payload.body) || "Codex turn completed", 180),
+    threadId,
+    turnId: String(data.turnId || meta.turnId || ""),
+    occurredAt: completedAt,
+    url: notificationExternalUrl(threadId, config),
+  };
+}
+
+function wecomMarkdownContent(message) {
+  const lines = [
+    `**${message.heading || "Codex notification"}**`,
+    `> Conversation: ${message.title || "Codex Mobile Web"}`,
+    `> Time: ${pushTimestamp(message.occurredAt)}`,
+  ];
+  if (message.body) lines.push(`> Detail: ${message.body}`);
+  if (message.url) lines.push(`[Open Mobile Web](${message.url})`);
+  return lines.join("\n");
+}
+
+function notifyWebhookPayload(type, message) {
+  if (type === "wecom") {
+    return {
+      msgtype: "markdown",
+      markdown: {
+        content: wecomMarkdownContent(message),
+      },
+    };
+  }
+  return {
+    event: message.kind || "codex.notification",
+    title: message.title,
+    heading: message.heading,
+    body: message.body,
+    url: message.url,
+    turnId: message.turnId,
+    occurredAt: new Date(message.occurredAt || Date.now()).toISOString(),
+  };
+}
+
+function openIlinkMessageContent(message, options = {}) {
+  const msg = message || {};
+  const includeUrl = options.includeUrl !== false;
+  const lines = [
+    msg.heading || "Codex notification",
+    `Conversation: ${notificationConversationTitle(msg.title)}`,
+    `Time: ${pushTimestamp(msg.occurredAt)}`,
+  ];
+  if (msg.body) lines.push(`Detail: ${msg.body}`);
+  if (msg.url && includeUrl) {
+    lines.push("Open Mobile Web:");
+    lines.push(msg.url);
+  } else if (msg.url) {
+    lines.push("Open Mobile Web link follows.");
+  }
+  return lines.join("\n");
+}
+
+function openIlinkMessageParts(message) {
+  if (!message || !message.url) return [openIlinkMessageContent(message)];
+  return [
+    openIlinkMessageContent(message, { includeUrl: false }),
+    message.url,
+  ];
+}
+
+function ilinkApiBaseUrl(value = "") {
+  return String(value || ILINK_DEFAULT_API_BASE_URL).trim().replace(/\/+$/, "");
+}
+
+function ilinkApiUrl(baseUrl, apiPath, query = null) {
+  const url = new URL(apiPath.replace(/^\/+/, ""), `${ilinkApiBaseUrl(baseUrl)}/`);
+  if (query && typeof query === "object") {
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined && value !== null && value !== "") url.searchParams.set(key, String(value));
+    }
+  }
+  return url.href;
+}
+
+function randomWechatUin() {
+  const value = crypto.randomInt(100_000_000, 2_147_483_647);
+  return String(value);
+}
+
+function ilinkHeaders(botToken = "", extra = {}) {
+  const headers = Object.assign({
+    "X-WECHAT-UIN": randomWechatUin(),
+  }, extra);
+  if (botToken) {
+    headers.Authorization = `Bearer ${botToken}`;
+    headers.AuthorizationType = "ilink_bot_token";
+  }
+  return headers;
+}
+
+function ilinkBaseInfo() {
+  return { channel_version: `codex-mobile-web-${APP_VERSION}` };
+}
+
+async function ilinkGetJson(url, timeoutMs = NOTIFY_TIMEOUT_MS, headers = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(1000, timeoutMs));
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      headers,
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`iLink HTTP ${res.status}: ${text.slice(0, 240)}`);
+    return text ? JSON.parse(text) : {};
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function ilinkPostJson(baseUrl, apiPath, payload, botToken = "", timeoutMs = NOTIFY_TIMEOUT_MS, headers = {}) {
+  const result = await postJsonWithHeaders(ilinkApiUrl(baseUrl, apiPath), payload, timeoutMs, ilinkHeaders(botToken, headers));
+  try {
+    return result.body ? JSON.parse(result.body) : {};
+  } catch (_) {
+    return { rawBody: result.body };
+  }
+}
+
+function openIlinkSendUrl(config) {
+  const base = String(config.hubUrl || "").trim().replace(/\/+$/, "");
+  if (!base) return "";
+  return `${base}/bot/v1/messages/send`;
+}
+
+async function sendIlinkDirectText(config, toUserId, content, contextToken) {
+  const clientId = crypto.randomBytes(12).toString("hex");
+  const result = await ilinkPostJson(config.ilinkBaseUrl, "/ilink/bot/sendmessage", {
+    msg: {
+      from_user_id: "",
+      to_user_id: toUserId,
+      client_id: clientId,
+      message_type: 2,
+      message_state: 2,
+      item_list: [{
+        type: 1,
+        text_item: { text: content },
+      }],
+      context_token: contextToken,
+    },
+    base_info: ilinkBaseInfo(),
+  }, config.botToken, config.timeoutMs);
+  return result;
+}
+
+async function sendOpenIlinkNotification(config, message) {
+  const parts = openIlinkMessageParts(message).filter((part) => String(part || "").trim());
+  if (config.botToken) {
+    for (const part of parts) {
+      await sendIlinkDirectText(config, config.toUserId, part, config.contextToken);
+    }
+    return { configured: true, sent: parts.length, type: "openilink", mode: "direct" };
+  }
+  let result = null;
+  for (const part of parts) {
+    result = await postJsonWithHeaders(openIlinkSendUrl(config), {
+      to_user_id: config.toUserId,
+      content: part,
+      context_token: config.contextToken,
+    }, config.timeoutMs, {
+      Authorization: `Bearer ${config.appToken}`,
+    });
+  }
+  return { configured: true, sent: parts.length, type: "openilink", statusCode: result && result.statusCode };
+}
+
+function assertWeComWebhookOk(result) {
+  let parsed = null;
+  try {
+    parsed = JSON.parse(String(result && result.body || "{}"));
+  } catch (_) {
+    return;
+  }
+  if (Number(parsed.errcode || 0) === 0) return;
+  throw new Error(`WeCom webhook rejected notification: ${parsed.errcode} ${parsed.errmsg || ""}`.trim());
+}
+
+async function sendNotifyWebhook(payload, meta = {}) {
+  return sendNotifyMessage(notifyMessageFromPayload(payload, meta));
+}
+
+async function sendNotifyMessage(message) {
+  const config = notifyConfig();
+  if (!config.enabled) {
+    return { configured: config.configured, sent: 0, skipped: config.disabled ? "disabled" : "not_configured" };
+  }
+  const prepared = Object.assign({}, message, {
+    url: message && message.url ? message.url : notificationExternalUrl(message && message.threadId, config),
+  });
+  if (config.type === "openilink") return sendOpenIlinkNotification(config, prepared);
+  const result = await postJson(config.webhookUrl, notifyWebhookPayload(config.type, prepared), config.timeoutMs);
+  if (config.type === "wecom") assertWeComWebhookOk(result);
+  return { configured: true, sent: 1, type: config.type, statusCode: result.statusCode };
+}
+
+function serverRequestNotificationHeading(method) {
+  if (method === "item/commandExecution/requestApproval" || method === "execCommandApproval") return "Codex command approval required";
+  if (method === "item/fileChange/requestApproval" || method === "applyPatchApproval") return "Codex file change approval required";
+  if (method === "item/permissions/requestApproval") return "Codex permission approval required";
+  if (method === "item/tool/requestUserInput" || method === "mcpServer/elicitation/request") return "Codex input required";
+  return "Codex action required";
+}
+
+function serverRequestNotificationDetail(publicRequest) {
+  const method = publicRequest && publicRequest.method;
+  const params = publicRequest && publicRequest.params ? publicRequest.params : {};
+  if (method === "item/commandExecution/requestApproval" || method === "execCommandApproval") {
+    return compactOneLine(params.command || params.reason || "Command needs approval", 180);
+  }
+  if (method === "item/fileChange/requestApproval" || method === "applyPatchApproval") {
+    const names = Array.isArray(params.fileNames) && params.fileNames.length ? params.fileNames.join(", ") : "";
+    return compactOneLine(names || params.reason || "File change needs approval", 180);
+  }
+  if (method === "item/permissions/requestApproval") {
+    return compactOneLine(params.reason || compactStructured(params.permissions || {}) || "Permission needs approval", 180);
+  }
+  if (method === "item/tool/requestUserInput") {
+    const question = Array.isArray(params.questions) && params.questions[0] ? params.questions[0] : null;
+    return compactOneLine((question && (question.question || question.header)) || "Waiting for your input", 180);
+  }
+  if (method === "mcpServer/elicitation/request") {
+    return compactOneLine(params.title || params.message || "Waiting for your input", 180);
+  }
+  return compactOneLine(params.reason || "Action required", 180);
+}
+
+function serverRequestNotificationMessage(request) {
+  const publicRequest = publicServerRequest(request);
+  const threadId = String(publicRequest.params.threadId || "");
+  const title = pushThreadTitle({ threadId }, threadId);
+  return {
+    kind: "codex.action_required",
+    heading: serverRequestNotificationHeading(publicRequest.method),
+    title: compactOneLine(title || "Codex Mobile Web", 120),
+    body: serverRequestNotificationDetail(publicRequest),
+    threadId,
+    requestId: String(publicRequest.id || ""),
+    occurredAt: Number(request && request.receivedAt) || Date.now(),
+    url: notificationExternalUrl(threadId),
+  };
+}
+
+function maybeSendServerRequestNotification(request) {
+  if (!request || !ACTIONABLE_SERVER_REQUEST_METHODS.has(request.method)) return;
+  sendNotifyMessage(serverRequestNotificationMessage(request)).catch((err) => {
+    console.error(`[notify] server request notification failed: ${err.message || String(err)}`);
+  });
+}
+
+function pruneIlinkSetupSessions(now = Date.now()) {
+  for (const [id, session] of ilinkSetupSessions) {
+    if (!session || now - Number(session.startedAt || 0) > ILINK_SETUP_SESSION_TTL_MS) {
+      ilinkSetupSessions.delete(id);
+    }
+  }
+}
+
+function publicIlinkSetupSession(session) {
+  if (!session) return null;
+  return {
+    id: session.id,
+    phase: session.phase,
+    status: session.status || "",
+    bindCode: session.bindCode,
+    qrSvg: session.qrSvg || "",
+    qrUrl: session.qrUrl || "",
+    error: session.error || "",
+    boundUserId: session.boundUserId || "",
+    configured: session.phase === "bound",
+    expiresAt: new Date(Number(session.startedAt || Date.now()) + ILINK_SETUP_SESSION_TTL_MS).toISOString(),
+  };
+}
+
+async function ilinkGetBotQRCode(baseUrl = ILINK_DEFAULT_API_BASE_URL) {
+  const result = await ilinkGetJson(ilinkApiUrl(baseUrl, "/ilink/bot/get_bot_qrcode", { bot_type: 3 }), NOTIFY_TIMEOUT_MS, {
+    "iLink-App-ClientVersion": `codex-mobile-web-${APP_VERSION}`,
+  });
+  return {
+    qrcode: String(result.qrcode || result.qr_code || ""),
+    qrUrl: String(result.qrcode_img_content || result.qrcode_url || result.url || result.qrcode || ""),
+    raw: result,
+  };
+}
+
+async function ilinkGetQRCodeStatus(baseUrl, qrcode) {
+  const result = await ilinkGetJson(ilinkApiUrl(baseUrl, "/ilink/bot/get_qrcode_status", { qrcode }), NOTIFY_TIMEOUT_MS + 30_000, {
+    "iLink-App-ClientVersion": `codex-mobile-web-${APP_VERSION}`,
+  });
+  const status = String(result.status || result.state || "");
+  return {
+    status,
+    confirmed: status === "confirmed" || Boolean(result.bot_token || result.ilink_bot_id || result.account_id),
+    expired: status === "expired" || status === "cancelled" || status === "timeout",
+    botToken: String(result.bot_token || result.botToken || ""),
+    accountId: String(result.ilink_bot_id || result.account_id || result.accountId || ""),
+    baseUrl: String(result.baseurl || result.base_url || result.baseUrl || baseUrl || ILINK_DEFAULT_API_BASE_URL),
+    ilinkUserId: String(result.ilink_user_id || result.user_id || ""),
+    raw: result,
+  };
+}
+
+function ilinkUpdateMessages(result) {
+  const candidates = [
+    result && result.msgs,
+    result && result.messages,
+    result && result.update_list,
+    result && result.updates,
+  ];
+  for (const value of candidates) {
+    if (Array.isArray(value)) return value;
+  }
+  return [];
+}
+
+function ilinkUpdateBuffer(result, fallback = "") {
+  return String((result && (result.get_updates_buf || result.next_get_updates_buf || result.updates_buf || result.nextBuf)) || fallback || "");
+}
+
+async function ilinkGetUpdates(credentials, getUpdatesBuf = "") {
+  const result = await ilinkPostJson(credentials.baseUrl, "/ilink/bot/getupdates", {
+    get_updates_buf: getUpdatesBuf || "",
+    base_info: ilinkBaseInfo(),
+  }, credentials.botToken, NOTIFY_TIMEOUT_MS + 30_000);
+  return {
+    buf: ilinkUpdateBuffer(result, getUpdatesBuf),
+    messages: ilinkUpdateMessages(result),
+    raw: result,
+  };
+}
+
+function textFromIlinkMessage(message) {
+  const parts = [];
+  for (const item of (message && message.item_list) || (message && message.items) || []) {
+    const text = item && (item.text || (item.text_item && item.text_item.text) || (item.textItem && item.textItem.text));
+    if (text) parts.push(String(text));
+  }
+  return parts.join("\n").trim();
+}
+
+function userIdFromIlinkMessage(message) {
+  return String((message && (message.from_user_id || message.fromUserId || message.sender_user_id || message.senderUserId))
+    || (message && message.from && (message.from.user_id || message.from.id))
+    || "");
+}
+
+function contextTokenFromIlinkMessage(message) {
+  return String((message && (message.context_token || message.contextToken))
+    || (message && message.context && (message.context.token || message.context.context_token))
+    || "");
+}
+
+function isIlinkBindMessage(message, bindCode) {
+  const text = textFromIlinkMessage(message).replace(/\s+/g, " ").trim().toLowerCase();
+  const code = String(bindCode || "").toLowerCase();
+  return Boolean(text && code && (
+    text === `/bind codex ${code}`
+    || text === `bind codex ${code}`
+    || text === code
+    || text.includes(`/bind codex ${code}`)
+  ));
+}
+
+function isIlinkBindableMessage(message, bindCode, options = {}) {
+  const userId = userIdFromIlinkMessage(message);
+  const contextToken = contextTokenFromIlinkMessage(message);
+  if (!userId || !contextToken) return false;
+  if (isIlinkBindMessage(message, bindCode)) return true;
+  if (!options.allowAnyMessage) return false;
+  return Boolean(textFromIlinkMessage(message).trim());
+}
+
+function defaultNotifyBaseUrl() {
+  return `${SERVER_PROTOCOL}://${lanAddressForPhone()}:${PORT}`;
+}
+
+function saveIlinkNotifyConfig(session, message) {
+  const existing = notifyConfigRaw();
+  const toUserId = userIdFromIlinkMessage(message);
+  const contextToken = contextTokenFromIlinkMessage(message);
+  if (!toUserId || !contextToken) throw new Error("Bind message did not include user id or context token");
+  const next = Object.assign({}, existing, {
+    type: "openilink",
+    ilinkBaseUrl: session.credentials.baseUrl,
+    accountId: session.credentials.accountId,
+    botToken: session.credentials.botToken,
+    toUserId,
+    contextToken,
+    baseUrl: existing.baseUrl || defaultNotifyBaseUrl(),
+    boundAt: new Date().toISOString(),
+  });
+  writeRuntimeJson(NOTIFY_CONFIG_FILE, next);
+  session.boundUserId = toUserId;
+  session.phase = "bound";
+  session.status = "bound";
+  session.error = "";
+  return next;
+}
+
+function sendIlinkBindConfirmation(session, message) {
+  const config = {
+    ilinkBaseUrl: session.credentials.baseUrl,
+    botToken: session.credentials.botToken,
+    timeoutMs: NOTIFY_TIMEOUT_MS,
+  };
+  sendIlinkDirectText(config, userIdFromIlinkMessage(message), "Codex Mobile Web notifications are now bound.", contextTokenFromIlinkMessage(message))
+    .catch((err) => {
+      console.error(`[notify] iLink bind confirmation failed: ${err.message || String(err)}`);
+    });
+}
+
+async function pollIlinkBindSession(session) {
+  session.bindPollRunning = true;
+  let buf = "";
+  let drainedInitialBatch = false;
+  try {
+    while (ilinkSetupSessions.get(session.id) === session && session.phase === "binding") {
+      if (Date.now() - session.startedAt > ILINK_SETUP_SESSION_TTL_MS) {
+        session.phase = "expired";
+        session.status = "expired";
+        return;
+      }
+      const updates = await ilinkGetUpdates(session.credentials, buf);
+      buf = updates.buf || buf;
+      session.getUpdatesBuf = buf;
+      const messages = updates.messages || [];
+      if (!drainedInitialBatch && messages.length) {
+        const explicit = messages.find((message) => isIlinkBindMessage(message, session.bindCode));
+        if (explicit) {
+          saveIlinkNotifyConfig(session, explicit);
+          sendIlinkBindConfirmation(session, explicit);
+          return;
+        }
+        drainedInitialBatch = true;
+        await sleep(1000);
+        continue;
+      }
+      drainedInitialBatch = true;
+      for (const message of messages) {
+        if (!isIlinkBindableMessage(message, session.bindCode, { allowAnyMessage: true })) continue;
+        saveIlinkNotifyConfig(session, message);
+        sendIlinkBindConfirmation(session, message);
+        return;
+      }
+      await sleep(1000);
+    }
+  } catch (err) {
+    session.phase = "error";
+    session.status = "error";
+    session.error = err.message || String(err);
+  } finally {
+    session.bindPollRunning = false;
+  }
+}
+
+async function pollIlinkLoginSession(session) {
+  session.loginPollRunning = true;
+  try {
+    while (ilinkSetupSessions.get(session.id) === session && session.phase === "login") {
+      if (Date.now() - session.startedAt > ILINK_SETUP_SESSION_TTL_MS) {
+        session.phase = "expired";
+        session.status = "expired";
+        return;
+      }
+      const status = await ilinkGetQRCodeStatus(session.apiBaseUrl, session.qrcode);
+      session.status = status.status || session.status || "waiting";
+      if (status.expired) {
+        session.phase = "expired";
+        session.status = status.status || "expired";
+        return;
+      }
+      if (status.confirmed) {
+        if (!status.botToken) throw new Error("iLink login confirmed but bot_token was missing");
+        session.credentials = {
+          botToken: status.botToken,
+          accountId: status.accountId,
+          baseUrl: status.baseUrl || session.apiBaseUrl,
+          ilinkUserId: status.ilinkUserId,
+        };
+        session.phase = "binding";
+        session.status = "waiting_for_bind_message";
+        session.bindingStartedAt = Date.now();
+        pollIlinkBindSession(session);
+        return;
+      }
+      await sleep(1200);
+    }
+  } catch (err) {
+    session.phase = "error";
+    session.status = "error";
+    session.error = err.message || String(err);
+  } finally {
+    session.loginPollRunning = false;
+  }
+}
+
+async function createIlinkSetupSession(req) {
+  pruneIlinkSetupSessions();
+  const id = crypto.randomBytes(12).toString("base64url");
+  const bindCode = String(crypto.randomInt(100000, 1000000));
+  const apiBaseUrl = ILINK_API_BASE_URL || ILINK_DEFAULT_API_BASE_URL;
+  const qr = await ilinkGetBotQRCode(apiBaseUrl);
+  const qrValue = qr.qrUrl || qr.qrcode;
+  if (!qr.qrcode && !qrValue) throw new Error("iLink did not return a QR code");
+  const qrSvg = await QRCode.toString(qrValue, {
+    type: "svg",
+    errorCorrectionLevel: "M",
+    margin: 2,
+    width: 300,
+    color: {
+      dark: "#111315",
+      light: "#ffffff",
+    },
+  });
+  const session = {
+    id,
+    bindCode,
+    apiBaseUrl,
+    qrcode: qr.qrcode || qrValue,
+    qrUrl: qrValue,
+    qrSvg,
+    phase: "login",
+    status: "waiting_for_scan",
+    error: "",
+    startedAt: Date.now(),
+    requestBaseUrl: connectBaseUrl(req),
+  };
+  ilinkSetupSessions.set(id, session);
+  pollIlinkLoginSession(session);
+  return session;
+}
+
+async function handleIlinkSetupApi(req, res, url) {
+  if (!isLocalRequest(req)) {
+    sendJson(res, 403, { error: "iLink setup is only available from this computer." });
+    return;
+  }
+  if (url.pathname === "/api/notify/ilink/setup/start" && req.method === "POST") {
+    try {
+      const session = await createIlinkSetupSession(req);
+      sendJson(res, 200, publicIlinkSetupSession(session));
+    } catch (err) {
+      sendJson(res, 502, { error: err.message || String(err) });
+    }
+    return;
+  }
+  if (url.pathname === "/api/notify/ilink/setup/status" && req.method === "GET") {
+    pruneIlinkSetupSessions();
+    const session = ilinkSetupSessions.get(String(url.searchParams.get("id") || ""));
+    if (!session) {
+      sendJson(res, 404, { error: "iLink setup session not found or expired" });
+      return;
+    }
+    sendJson(res, 200, publicIlinkSetupSession(session));
+    return;
+  }
+  sendJson(res, 404, { error: "Not found" });
 }
 
 function pushThreadId(params) {
@@ -2402,9 +3300,10 @@ function maybeSendTurnCompletedPush(method, params) {
   }
   if (method !== "turn/completed") return;
   const turnId = pushTurnId(params);
-  if (!turnId || !pushObservedTurns.has(turnId)) return;
+  if (!turnId) return;
   if (isOldPushTurnEvent(params, ["completedAt", "updatedAt"])) return;
-  const meta = pushTurnMeta(params, pushObservedTurns.get(turnId));
+  const observed = pushObservedTurns.get(turnId) || null;
+  const meta = pushTurnMeta(params, observed);
   pushObservedTurns.delete(turnId);
   prunePushObservedTurns();
   prunePushSentTurns();
@@ -2416,7 +3315,7 @@ function maybeSendTurnCompletedPush(method, params) {
   const threadMark = shortIdentifier(meta.threadId || turnId);
   const payload = {
     title: threadTitle || threadMark || "Codex Mobile Web",
-    body: `This turn 已结束 · ${pushTimestamp(completedAt)}`,
+    body: `This turn completed - ${pushTimestamp(completedAt)}`,
     tag: `codex-turn-${meta.threadId || turnId}`,
     data: {
       url: notificationUrlForThread(meta.threadId),
@@ -2428,6 +3327,9 @@ function maybeSendTurnCompletedPush(method, params) {
   };
   sendWebPushToAll(payload).catch((err) => {
     console.error(`[web push] turn completed notification failed: ${err.message || String(err)}`);
+  });
+  sendNotifyWebhook(payload, meta).catch((err) => {
+    console.error(`[notify] turn completed webhook failed: ${err.message || String(err)}`);
   });
 }
 
@@ -2708,6 +3610,304 @@ function serveStatic(req, res) {
     });
     res.end(data);
   });
+}
+
+function serveCaCertificate(res) {
+  fs.readFile(HTTPS_CA_CERT_FILE, (err, data) => {
+    if (err) {
+      res.writeHead(404, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end("HTTPS CA certificate not found. Generate it with scripts/new-local-https-cert.ps1.");
+      return;
+    }
+    res.writeHead(200, {
+      "Content-Type": "application/pkix-cert",
+      "Content-Length": data.length,
+      "Content-Disposition": `attachment; filename="${path.basename(HTTPS_CA_CERT_FILE).replace(/"/g, "_")}"`,
+      "Cache-Control": "no-store",
+    });
+    res.end(data);
+  });
+}
+
+async function serveConnectPage(req, res) {
+  if (!isLocalRequest(req)) {
+    res.writeHead(403, {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "no-store",
+    });
+    res.end("The connection QR page is only available from this computer.");
+    return;
+  }
+  const url = mobileConnectUrl(req);
+  const displayUrl = DISABLE_AUTH ? url : url.replace(/#key=.*/, "#key=...");
+  const qrSvg = await QRCode.toString(url, {
+    type: "svg",
+    errorCorrectionLevel: "M",
+    margin: 2,
+    width: 320,
+    color: {
+      dark: "#111315",
+      light: "#ffffff",
+    },
+  });
+  const body = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Codex Mobile Connect</title>
+  <style>
+    :root { color-scheme: light dark; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f6f4ef; color: #151719; }
+    main { width: min(460px, calc(100vw - 32px)); display: grid; gap: 18px; justify-items: center; text-align: center; }
+    h1 { margin: 0; font-size: 26px; line-height: 1.15; }
+    p { margin: 0; color: #555b60; line-height: 1.55; }
+    .qr { width: 320px; max-width: 82vw; aspect-ratio: 1; display: grid; place-items: center; background: white; border: 1px solid #d8d5cc; }
+    .qr svg { width: 100%; height: 100%; display: block; }
+    code { max-width: 100%; overflow-wrap: anywhere; padding: 10px 12px; border: 1px solid #d8d5cc; background: rgba(255,255,255,.72); font-size: 13px; }
+    .note { font-size: 13px; color: #76716a; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #111315; color: #f5f2ea; }
+      p { color: #b9b4aa; }
+      .qr, code { border-color: #34383b; background: #fff; color: #151719; }
+      .note { color: #a19b90; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>扫码连接 Codex Mobile</h1>
+    <p>手机和电脑需要在同一网络，扫码后会自动带入访问密钥并刷新本地缓存。</p>
+    <div class="qr" aria-label="Connection QR code">${qrSvg}</div>
+    <code>${escapeHtml(displayUrl)}</code>
+    <p class="note">这个页面只允许本机打开；二维码里的密钥不会写入服务端日志。</p>
+  </main>
+</body>
+</html>`;
+  res.writeHead(200, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+    "Cache-Control": "no-store",
+  });
+  res.end(body);
+}
+
+function serveConnectLoginPage(req, res) {
+  const requestUrl = getUrl(req);
+  const threadId = String(requestUrl.searchParams.get("thread") || "").trim();
+  const targetPath = threadId ? `/?thread=${encodeURIComponent(threadId)}` : "/";
+  const body = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connecting Codex Mobile</title>
+  <style>
+    :root { color-scheme: light dark; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f6f4ef; color: #151719; }
+    main { width: min(420px, calc(100vw - 32px)); display: grid; gap: 12px; text-align: center; }
+    h1 { margin: 0; font-size: 24px; }
+    p { margin: 0; color: #555b60; line-height: 1.55; overflow-wrap: anywhere; }
+    .error { color: #b42318; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #111315; color: #f5f2ea; }
+      p { color: #b9b4aa; }
+      .error { color: #ffb4a8; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>正在连接 Codex Mobile</h1>
+    <p id="status">正在写入访问密钥并刷新本地缓存...</p>
+  </main>
+  <script>
+    (async function () {
+      const status = document.getElementById("status");
+      function setStatus(text, isError) {
+        status.textContent = text;
+        status.className = isError ? "error" : "";
+      }
+      function keyFromUrl() {
+        const url = new URL(window.location.href);
+        const hash = url.hash && url.hash.startsWith("#") ? url.hash.slice(1) : "";
+        const hashParams = new URLSearchParams(hash);
+        return (hashParams.get("key") || hashParams.get("codexKey") || url.searchParams.get("key") || "").trim();
+      }
+      async function clearOldShellCache() {
+        if (window.caches && caches.keys) {
+          const names = await caches.keys();
+          await Promise.all(names
+            .filter((name) => /^codex-mobile-shell-/.test(name))
+            .map((name) => caches.delete(name)));
+        }
+        if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+          const registrations = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(registrations.map((registration) => registration.unregister()));
+        }
+      }
+      const key = keyFromUrl();
+      if (!key) {
+        setStatus("连接链接缺少访问密钥，请重新扫描二维码。", true);
+        return;
+      }
+      try {
+        localStorage.setItem("codexMobileKey", key);
+        await fetch("/api/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ key }),
+        }).then((res) => {
+          if (!res.ok) throw new Error("访问密钥无效");
+        });
+        await clearOldShellCache().catch(() => {});
+        const target = ${JSON.stringify(targetPath)} + "#key=" + encodeURIComponent(key);
+        window.location.replace(target);
+      } catch (err) {
+        setStatus("连接失败：" + (err && err.message ? err.message : String(err)), true);
+      }
+    }());
+  </script>
+</body>
+</html>`;
+  res.writeHead(200, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+    "Cache-Control": "no-store",
+  });
+  res.end(body);
+}
+
+function serveIlinkSetupPage(req, res) {
+  if (!isLocalRequest(req)) {
+    res.writeHead(403, {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "no-store",
+    });
+    res.end("iLink setup is only available from this computer.");
+    return;
+  }
+  const body = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>iLink Notify Setup</title>
+  <style>
+    :root { color-scheme: light dark; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body { margin: 0; min-height: 100vh; background: #f6f4ef; color: #151719; display: grid; place-items: center; }
+    main { width: min(720px, calc(100vw - 32px)); display: grid; gap: 18px; padding: 36px 0; }
+    h1 { margin: 0; font-size: 28px; line-height: 1.15; }
+    p { margin: 0; color: #555b60; line-height: 1.6; }
+    button { width: fit-content; border: 0; background: #151719; color: white; padding: 10px 14px; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: default; }
+    .panel { display: grid; gap: 14px; border: 1px solid #d8d5cc; background: rgba(255,255,255,.65); padding: 18px; }
+    .qr { width: 300px; max-width: 82vw; aspect-ratio: 1; display: grid; place-items: center; background: white; border: 1px solid #d8d5cc; }
+    .qr svg { width: 100%; height: 100%; display: block; }
+    code { overflow-wrap: anywhere; padding: 8px 10px; border: 1px solid #d8d5cc; background: white; color: #151719; }
+    .muted { color: #76716a; font-size: 13px; }
+    .ok { color: #18794e; }
+    .error { color: #b42318; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #111315; color: #f5f2ea; }
+      p { color: #b9b4aa; }
+      .panel { border-color: #34383b; background: #171a1d; }
+      .qr, code { border-color: #34383b; background: #fff; color: #151719; }
+      button { background: #f5f2ea; color: #151719; }
+      .muted { color: #a19b90; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>iLink personal WeChat notification setup</h1>
+    <p>Step 1: start a login QR code and scan it with the WeChat account that will act as the bot. Step 2: after login succeeds, send any message to the bot from the WeChat account that should receive Codex notifications.</p>
+    <button id="start" type="button">Start iLink setup</button>
+    <section class="panel">
+      <div id="status">Not started.</div>
+      <div id="qr" class="qr" hidden></div>
+      <p id="bindWrap" hidden>Send this message to the bot:</p>
+      <code id="bindCommand" hidden></code>
+      <p class="muted">Config is saved to <code>${escapeHtml(NOTIFY_CONFIG_FILE)}</code>. The QR/token values are not written to git.</p>
+    </section>
+  </main>
+  <script>
+    const startButton = document.getElementById("start");
+    const statusEl = document.getElementById("status");
+    const qrEl = document.getElementById("qr");
+    const bindWrap = document.getElementById("bindWrap");
+    const bindCommand = document.getElementById("bindCommand");
+    let setupId = "";
+    let timer = null;
+
+    function setStatus(text, kind) {
+      statusEl.textContent = text;
+      statusEl.className = kind || "";
+    }
+
+    async function startSetup() {
+      startButton.disabled = true;
+      setStatus("Requesting iLink QR code...");
+      try {
+        const res = await fetch("/api/notify/ilink/setup/start", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Setup failed");
+        setupId = data.id;
+        qrEl.innerHTML = data.qrSvg || "";
+        qrEl.hidden = false;
+        bindCommand.textContent = "/bind codex " + data.bindCode;
+        bindWrap.hidden = false;
+        bindCommand.hidden = false;
+        updateStatus(data);
+        pollStatus();
+      } catch (err) {
+        setStatus(err.message || String(err), "error");
+        startButton.disabled = false;
+      }
+    }
+
+    function updateStatus(data) {
+      if (data.phase === "login") setStatus("Waiting for WeChat QR scan...");
+      else if (data.phase === "binding") setStatus("Login succeeded. Send any message to the bot in WeChat. The bind command below is optional.");
+      else if (data.phase === "bound") setStatus("Bound. Codex completion notifications will be sent to personal WeChat.", "ok");
+      else if (data.phase === "expired") setStatus("Setup expired. Start again.", "error");
+      else if (data.phase === "error") setStatus(data.error || "Setup failed", "error");
+      else setStatus(data.status || data.phase || "Working...");
+    }
+
+    async function pollStatus() {
+      if (!setupId) return;
+      clearTimeout(timer);
+      try {
+        const res = await fetch("/api/notify/ilink/setup/status?id=" + encodeURIComponent(setupId));
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Status failed");
+        updateStatus(data);
+        if (data.phase === "bound" || data.phase === "expired" || data.phase === "error") {
+          startButton.disabled = false;
+          return;
+        }
+      } catch (err) {
+        setStatus(err.message || String(err), "error");
+        startButton.disabled = false;
+        return;
+      }
+      timer = setTimeout(pollStatus, 1600);
+    }
+
+    startButton.addEventListener("click", startSetup);
+  </script>
+</body>
+</html>`;
+  res.writeHead(200, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+    "Cache-Control": "no-store",
+  });
+  res.end(body);
 }
 
 function broadcast(payload) {
@@ -3113,6 +4313,7 @@ class CodexAppServerClient {
     };
     this.serverRequests.set(key, request);
     broadcast({ type: "serverRequest", request: publicServerRequest(request) });
+    maybeSendServerRequestNotification(request);
   }
 
   markServerRequestResolved(requestId, status = "resolved") {
@@ -4425,14 +5626,7 @@ function readStateDbThread(threadId) {
     "limit 1;",
   ].join(" ");
   try {
-    const result = spawnSync("sqlite3", ["-json", STATE_DB, query], {
-      encoding: "utf8",
-      timeout: 5000,
-      windowsHide: true,
-      maxBuffer: 1024 * 1024,
-    });
-    if (result.error || result.status !== 0) return null;
-    const rows = JSON.parse(result.stdout || "[]");
+    const rows = readStateDbRows(query);
     return rows[0] ? rowToFallbackThread(rows[0]) : null;
   } catch (_) {
     return null;
@@ -4606,14 +5800,7 @@ function readStateDbFallback(limit = 80, filters = {}) {
     `limit ${Math.min(1000, rowLimit)};`,
   ].join(" ");
   try {
-    const result = spawnSync("sqlite3", ["-json", STATE_DB, query], {
-      encoding: "utf8",
-      timeout: 5000,
-      windowsHide: true,
-      maxBuffer: 5 * 1024 * 1024,
-    });
-    if (result.error || result.status !== 0) return [];
-    const rows = JSON.parse(result.stdout || "[]");
+    const rows = readStateDbRows(query, { maxBuffer: 5 * 1024 * 1024 });
     return filterFallbackThreads(rows.map(rowToFallbackThread), filters).slice(0, limit);
   } catch (_) {
     return [];
@@ -4712,6 +5899,7 @@ async function handleApi(req, res) {
       rateLimits: latestRateLimits,
       rateLimitsByModel: rateLimitsByModelObject(),
       push: pushSubscriptionPublicStatus(),
+      notify: notifyPublicStatus(),
       update: {
         enabled: !APP_UPDATE_DISABLED,
         remote: APP_UPDATE_REMOTE,
@@ -4731,6 +5919,10 @@ async function handleApi(req, res) {
       "Cache-Control": "no-store",
     });
     res.end();
+    return;
+  }
+  if (url.pathname.startsWith("/api/notify/ilink/setup/")) {
+    await handleIlinkSetupApi(req, res, url);
     return;
   }
   if (!isAuthorized(req)) {
@@ -4807,6 +5999,26 @@ async function handleApi(req, res) {
       data: { url: "/" },
     });
     sendJson(res, 200, Object.assign({ ok: true }, result));
+    return;
+  }
+  if (url.pathname === "/api/notify/status" && req.method === "GET") {
+    sendJson(res, 200, notifyPublicStatus());
+    return;
+  }
+  if (url.pathname === "/api/notify/test" && req.method === "POST") {
+    try {
+      const result = await sendNotifyWebhook({
+        title: "Codex Mobile Web",
+        body: `Test notification - ${pushTimestamp(Date.now())}`,
+        data: {
+          completedAt: Date.now(),
+          url: "/",
+        },
+      });
+      sendJson(res, 200, Object.assign({ ok: true }, result));
+    } catch (err) {
+      sendJson(res, 502, { ok: false, error: err.message || String(err) });
+    }
     return;
   }
   if (url.pathname === "/api/status") {
@@ -5402,11 +6614,27 @@ function handleEvents(req, res) {
   });
 }
 
-const server = http.createServer(async (req, res) => {
+async function handleRequest(req, res) {
   try {
     const url = getUrl(req);
     if (url.pathname === "/api/events") {
       handleEvents(req, res);
+      return;
+    }
+    if (url.pathname === "/cert/ca.cer") {
+      serveCaCertificate(res);
+      return;
+    }
+    if (url.pathname === "/notify/setup/ilink") {
+      serveIlinkSetupPage(req, res);
+      return;
+    }
+    if (url.pathname === "/connect") {
+      await serveConnectPage(req, res);
+      return;
+    }
+    if (url.pathname === "/api/connect/login") {
+      serveConnectLoginPage(req, res);
       return;
     }
     if (url.pathname.startsWith("/api/")) {
@@ -5421,7 +6649,27 @@ const server = http.createServer(async (req, res) => {
       console.error(`[server] failed to send error response: ${sendErr.message || sendErr}`);
     }
   }
-});
+}
+
+function loadHttpsOptions() {
+  const passphrase = process.env.CODEX_MOBILE_HTTPS_PASSPHRASE || readOptionalTextFile(HTTPS_PASSPHRASE_FILE);
+  if (fs.existsSync(HTTPS_PFX_FILE)) {
+    return Object.assign({
+      pfx: fs.readFileSync(HTTPS_PFX_FILE),
+    }, passphrase ? { passphrase } : {});
+  }
+  if (fs.existsSync(HTTPS_CERT_FILE) && fs.existsSync(HTTPS_KEY_FILE)) {
+    return Object.assign({
+      cert: fs.readFileSync(HTTPS_CERT_FILE),
+      key: fs.readFileSync(HTTPS_KEY_FILE),
+    }, passphrase ? { passphrase } : {});
+  }
+  throw new Error(`HTTPS is enabled but no certificate was found. Expected ${HTTPS_PFX_FILE} or ${HTTPS_CERT_FILE} + ${HTTPS_KEY_FILE}. Generate a local certificate with scripts/new-local-https-cert.ps1.`);
+}
+
+const server = HTTPS_ENABLED
+  ? https.createServer(loadHttpsOptions(), handleRequest)
+  : http.createServer(handleRequest);
 
 server.on("clientError", (err, socket) => {
   try {
@@ -5454,13 +6702,17 @@ function shutdown() {
 
 function startServer() {
   server.listen(PORT, HOST, () => {
-    console.log(`Codex Mobile Web listening on http://${HOST}:${PORT}`);
+    console.log(`Codex Mobile Web listening on ${SERVER_PROTOCOL}://${HOST}:${PORT}`);
     if (REQUIRE_SHARED_APP_SERVER) {
       console.log(`Codex Mobile Web requires a shared app-server endpoint: ${MUX_ENDPOINT_FILE}`);
     } else {
       console.log(`Codex app-server will be managed on 127.0.0.1 when first used.`);
     }
     console.log(DISABLE_AUTH ? "Authentication disabled by CODEX_MOBILE_DISABLE_AUTH." : `Authentication enabled; key source is env CODEX_MOBILE_KEY or ${AUTH_KEY_FILE}.`);
+    console.log(`Connection QR page: ${SERVER_PROTOCOL}://127.0.0.1:${PORT}/connect`);
+    if (HTTPS_ENABLED && fs.existsSync(HTTPS_CA_CERT_FILE)) {
+      console.log(`Local HTTPS CA certificate for phone trust: ${HTTPS_CA_CERT_FILE}`);
+    }
     scheduleStartupAppUpdateCheck();
   });
 }
