@@ -9,6 +9,7 @@ RUNTIME_ROOT="${CODEX_MOBILE_RUNTIME_DIR:-$SCRIPT_DIR/.runtime}"
 REAL_CODEX_EXE="${CODEX_MUX_CODEX_EXE:-}"
 NODE_EXE_VALUE="${CODEX_MUX_NODE_EXE:-}"
 MUX_WRAPPER="${CODEX_CLI_PATH:-$SCRIPT_DIR/codex-app-server-mux-macos.sh}"
+STREAM_IDLE_TIMEOUT_MS="${CODEX_MUX_STREAM_IDLE_TIMEOUT_MS:-900000}"
 PRINT_ONLY=0
 FORCE_QUIT=0
 
@@ -23,6 +24,8 @@ Options:
   --node <path|name>     Node executable for the mux wrapper, default command -v node
   --codex-home <path>    Codex state directory, default $HOME/.codex
   --mux-wrapper <path>   Executable wrapper, default ./codex-app-server-mux-macos.sh
+  --stream-idle-timeout-ms <ms>
+                         App-server stream idle timeout config, default 900000; use 0 to disable
   --force-quit           Ask the running Codex app to quit before relaunching
   --print-only           Print the launch environment without starting Codex
   -h, --help             Show this help
@@ -78,6 +81,10 @@ while [[ $# -gt 0 ]]; do
       MUX_WRAPPER="${2:?--mux-wrapper requires a value}"
       shift 2
       ;;
+    --stream-idle-timeout-ms)
+      STREAM_IDLE_TIMEOUT_MS="${2:?--stream-idle-timeout-ms requires a value}"
+      shift 2
+      ;;
     --force-quit)
       FORCE_QUIT=1
       shift
@@ -105,6 +112,17 @@ fi
 NODE_EXE_VALUE="$(resolve_command "$NODE_EXE_VALUE" node)"
 REAL_CODEX_EXE="$(resolve_command "$REAL_CODEX_EXE" codex)"
 MUX_WRAPPER="$(resolve_command "$MUX_WRAPPER" codex-app-server-mux-macos.sh)"
+
+case "$STREAM_IDLE_TIMEOUT_MS" in
+  false|FALSE|False|no|NO|No|off|OFF|Off)
+    STREAM_IDLE_TIMEOUT_MS=0
+    ;;
+esac
+
+if ! [[ "$STREAM_IDLE_TIMEOUT_MS" =~ ^[0-9]+$ ]]; then
+  echo "Stream idle timeout must be a non-negative integer in milliseconds: $STREAM_IDLE_TIMEOUT_MS" >&2
+  exit 1
+fi
 
 for executable in "$CODEX_DESKTOP_EXE" "$MUX_WRAPPER" "$NODE_EXE_VALUE" "$REAL_CODEX_EXE"; do
   if [[ "$executable" == */* && ! -x "$executable" ]]; then
@@ -134,12 +152,14 @@ export CODEX_MUX_CODEX_EXE="$REAL_CODEX_EXE"
 export CODEX_MUX_NODE_EXE="$NODE_EXE_VALUE"
 export CODEX_MUX_RUNTIME_DIR="$RUNTIME_ROOT/app-server-mux"
 export CODEX_MUX_ENDPOINT_FILE="$CODEX_MUX_RUNTIME_DIR/endpoint.json"
+export CODEX_MUX_STREAM_IDLE_TIMEOUT_MS="$STREAM_IDLE_TIMEOUT_MS"
 
 echo "Codex Desktop shared app-server launch environment:"
 echo "  CODEX_CLI_PATH=$CODEX_CLI_PATH"
 echo "  CODEX_MUX_SCRIPT_PATH=$CODEX_MUX_SCRIPT_PATH"
 echo "  CODEX_MUX_CODEX_EXE=$CODEX_MUX_CODEX_EXE"
 echo "  CODEX_MUX_NODE_EXE=$CODEX_MUX_NODE_EXE"
+echo "  CODEX_MUX_STREAM_IDLE_TIMEOUT_MS=$CODEX_MUX_STREAM_IDLE_TIMEOUT_MS"
 echo "  CODEX_HOME=$CODEX_HOME"
 echo "  Runtime dir: $CODEX_MOBILE_RUNTIME_DIR"
 echo "  Endpoint file: $CODEX_MUX_ENDPOINT_FILE"
@@ -157,4 +177,5 @@ exec /usr/bin/open -n \
   --env "CODEX_MOBILE_RUNTIME_DIR=$CODEX_MOBILE_RUNTIME_DIR" \
   --env "CODEX_MUX_RUNTIME_DIR=$CODEX_MUX_RUNTIME_DIR" \
   --env "CODEX_MUX_ENDPOINT_FILE=$CODEX_MUX_ENDPOINT_FILE" \
+  --env "CODEX_MUX_STREAM_IDLE_TIMEOUT_MS=$CODEX_MUX_STREAM_IDLE_TIMEOUT_MS" \
   "$CODEX_APP_PATH"

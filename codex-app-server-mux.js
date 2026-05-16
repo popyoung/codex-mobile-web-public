@@ -12,11 +12,13 @@ const CODEX_HOME = process.env.CODEX_HOME || path.join(USER_HOME, ".codex");
 const RUNTIME_CODEX_EXE = path.join(RUNTIME_ROOT, "codex.exe");
 const CODEX_EXE = process.env.CODEX_MUX_CODEX_EXE || (fs.existsSync(RUNTIME_CODEX_EXE) ? RUNTIME_CODEX_EXE : "codex");
 const PASSTHROUGH_ARGS = process.argv.slice(2);
-const CODEX_ARGS = process.env.CODEX_MUX_CODEX_ARGS
-  ? process.env.CODEX_MUX_CODEX_ARGS.split(/\s+/).filter(Boolean)
+const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 900000;
+const BASE_CODEX_ARGS = process.env.CODEX_MUX_CODEX_ARGS
+  ? splitEnvArgs(process.env.CODEX_MUX_CODEX_ARGS)
   : PASSTHROUGH_ARGS.length
     ? PASSTHROUGH_ARGS
   : ["app-server", "--analytics-default-enabled"];
+const CODEX_ARGS = appendMuxConfigArgs(BASE_CODEX_ARGS);
 const HOST = process.env.CODEX_MUX_HOST || "127.0.0.1";
 const PORT = Number(process.env.CODEX_MUX_PORT || "0");
 const STANDALONE = /^(1|true|yes|on)$/i.test(process.env.CODEX_MUX_STANDALONE || "");
@@ -62,6 +64,50 @@ let nextSyntheticItemId = 1;
 let nextReplaySeq = 1;
 let initializeResult = null;
 let lastLogTrimAt = 0;
+
+function splitEnvArgs(value) {
+  return String(value || "").split(/\s+/).filter(Boolean);
+}
+
+function resolveStreamIdleTimeoutMs() {
+  const raw = process.env.CODEX_MUX_STREAM_IDLE_TIMEOUT_MS;
+  if (raw == null || String(raw).trim() === "") return DEFAULT_STREAM_IDLE_TIMEOUT_MS;
+  const value = String(raw).trim();
+  if (/^(0|false|no|off)$/i.test(value)) return 0;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_STREAM_IDLE_TIMEOUT_MS;
+  return Math.floor(parsed);
+}
+
+function configArgKey(value) {
+  const text = String(value || "").trim();
+  const index = text.indexOf("=");
+  return index >= 0 ? text.slice(0, index) : text;
+}
+
+function hasConfigOverride(args, key) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = String(args[i] || "");
+    if ((arg === "-c" || arg === "--config") && i + 1 < args.length) {
+      if (configArgKey(args[i + 1]) === key) return true;
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--config=") && configArgKey(arg.slice("--config=".length)) === key) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function appendMuxConfigArgs(args) {
+  const out = Array.from(args || []);
+  const streamIdleTimeoutMs = resolveStreamIdleTimeoutMs();
+  if (streamIdleTimeoutMs > 0 && !hasConfigOverride(out, "stream_idle_timeout_ms")) {
+    out.push("-c", `stream_idle_timeout_ms=${streamIdleTimeoutMs}`);
+  }
+  return out;
+}
 
 function trimLogFile(filePath, maxBytes, keepBytes) {
   try {

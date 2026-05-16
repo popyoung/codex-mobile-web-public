@@ -8,7 +8,6 @@ const crypto = require("node:crypto");
 const os = require("node:os");
 const { spawn, spawnSync } = require("node:child_process");
 const net = require("node:net");
-const webPush = require("web-push");
 const QRCode = require("qrcode");
 
 let SQLiteDatabaseSync = null;
@@ -52,27 +51,21 @@ const APP_UPDATE_CACHE_MS = Math.max(30_000, Number(process.env.CODEX_MOBILE_UPD
 const DISABLE_AUTH = /^(1|true|yes|on)$/i.test(process.env.CODEX_MOBILE_DISABLE_AUTH || "");
 const AUTH_KEY_FILE = process.env.CODEX_MOBILE_KEY_FILE || path.join(RUNTIME_ROOT, "access_key");
 const AUTH_KEY = DISABLE_AUTH ? "" : loadAuthKey();
-const PUSH_VAPID_FILE = process.env.CODEX_MOBILE_PUSH_VAPID_FILE || path.join(RUNTIME_ROOT, "web-push-vapid.json");
-const PUSH_SUBSCRIPTIONS_FILE = process.env.CODEX_MOBILE_PUSH_SUBSCRIPTIONS_FILE || path.join(RUNTIME_ROOT, "web-push-subscriptions.json");
-const DEFAULT_PUSH_SUBJECT = "mailto:codex-mobile-web@example.com";
-const PUSH_SUBJECT = normalizePushSubject(process.env.CODEX_MOBILE_PUSH_SUBJECT || DEFAULT_PUSH_SUBJECT);
-const PUSH_TTL_SECONDS = Math.max(30, Number(process.env.CODEX_MOBILE_PUSH_TTL_SECONDS || "3600"));
 const NOTIFY_CONFIG_FILE = process.env.CODEX_MOBILE_NOTIFY_CONFIG_FILE || path.join(RUNTIME_ROOT, "notify.json");
-const NOTIFY_WEBHOOK_URL = process.env.CODEX_MOBILE_NOTIFY_WEBHOOK_URL || process.env.CODEX_MOBILE_WECHAT_WEBHOOK_URL || "";
-const NOTIFY_WEBHOOK_TYPE = process.env.CODEX_MOBILE_NOTIFY_WEBHOOK_TYPE || process.env.CODEX_MOBILE_WECHAT_WEBHOOK_TYPE || "";
 const NOTIFY_BASE_URL = process.env.CODEX_MOBILE_NOTIFY_BASE_URL || "";
 const NOTIFY_LINK_AUTH = process.env.CODEX_MOBILE_NOTIFY_LINK_AUTH || "";
 const NOTIFY_DISABLED = /^(1|true|yes|on)$/i.test(process.env.CODEX_MOBILE_NOTIFY_DISABLED || "");
 const NOTIFY_TIMEOUT_MS = Math.max(1000, Number(process.env.CODEX_MOBILE_NOTIFY_TIMEOUT_MS || "8000"));
-const ILINK_HUB_URL = process.env.CODEX_MOBILE_ILINK_HUB_URL || process.env.CODEX_MOBILE_OPENILINK_HUB_URL || "";
-const ILINK_APP_TOKEN = process.env.CODEX_MOBILE_ILINK_APP_TOKEN || process.env.CODEX_MOBILE_OPENILINK_APP_TOKEN || "";
-const ILINK_BOT_TOKEN = process.env.CODEX_MOBILE_ILINK_BOT_TOKEN || process.env.CODEX_MOBILE_OPENILINK_BOT_TOKEN || "";
-const ILINK_API_BASE_URL = process.env.CODEX_MOBILE_ILINK_API_BASE_URL || process.env.CODEX_MOBILE_OPENILINK_API_BASE_URL || "";
-const ILINK_ACCOUNT_ID = process.env.CODEX_MOBILE_ILINK_ACCOUNT_ID || process.env.CODEX_MOBILE_OPENILINK_ACCOUNT_ID || "";
-const ILINK_TO_USER_ID = process.env.CODEX_MOBILE_ILINK_TO_USER_ID || process.env.CODEX_MOBILE_OPENILINK_TO_USER_ID || "";
-const ILINK_CONTEXT_TOKEN = process.env.CODEX_MOBILE_ILINK_CONTEXT_TOKEN || process.env.CODEX_MOBILE_OPENILINK_CONTEXT_TOKEN || "";
-const ILINK_DEFAULT_API_BASE_URL = process.env.CODEX_MOBILE_ILINK_DEFAULT_API_BASE_URL || "https://ilinkai.weixin.qq.com";
-const ILINK_SETUP_SESSION_TTL_MS = Math.max(60_000, Number(process.env.CODEX_MOBILE_ILINK_SETUP_TTL_MS || String(10 * 60 * 1000)));
+const NTFY_URL = process.env.CODEX_MOBILE_NTFY_URL || "";
+const NTFY_TOPIC = process.env.CODEX_MOBILE_NTFY_TOPIC || "";
+const NTFY_SERVER = process.env.CODEX_MOBILE_NTFY_SERVER || "";
+const NTFY_TOKEN = process.env.CODEX_MOBILE_NTFY_TOKEN || "";
+const NTFY_AUTHORIZATION = process.env.CODEX_MOBILE_NTFY_AUTHORIZATION || "";
+const NTFY_PRIORITY = process.env.CODEX_MOBILE_NTFY_PRIORITY || "";
+const NTFY_TAGS = process.env.CODEX_MOBILE_NTFY_TAGS || "";
+const NOTIFY_AUDIT_FILE = process.env.CODEX_MOBILE_NOTIFY_AUDIT_FILE || path.join(RUNTIME_ROOT, "notify-delivery.jsonl");
+const NOTIFY_QUEUE_INTERVAL_MS = Math.max(500, Number(process.env.CODEX_MOBILE_NOTIFY_QUEUE_INTERVAL_MS || "2500"));
+const NOTIFY_RETRY_DELAYS_MS = [10_000, 60_000, 300_000];
 const MOBILE_WEB_LOG_FILE = process.env.CODEX_MOBILE_WEB_LOG_FILE || path.join(RUNTIME_ROOT, "logs", "mobile-web.log");
 const MOBILE_WEB_LOG_MAX_BYTES = Math.max(
   1024 * 1024,
@@ -167,12 +160,13 @@ const latestRuntimeContextByPath = new Map();
 const recentStartedThreads = new Map();
 const continuationJobs = new Map();
 const activeContinuationJobsBySource = new Map();
-let pushVapidKeys = null;
-let pushSubscriptionsCache = null;
 const recentMessageSubmissions = new Map();
-const pushObservedTurns = new Map();
-const pushSentTurns = new Map();
-const ilinkSetupSessions = new Map();
+const notifyObservedTurns = new Map();
+const notifyObservedThreads = new Map();
+const notifySentTurns = new Map();
+const notifyQueue = [];
+let notifyQueueRunning = false;
+let notifyQueueSeq = 0;
 const SERVER_REQUEST_METHODS = new Set([
   "item/commandExecution/requestApproval",
   "item/fileChange/requestApproval",
@@ -346,28 +340,69 @@ function networkAddressCandidates() {
   return candidates;
 }
 
-function isPreferredOverlayInterface(candidate) {
+function isEasyTierInterface(candidate) {
   const name = String(candidate && candidate.name || "").toLowerCase();
   const address = String(candidate && candidate.address || "");
   return /^et[_-]/.test(name)
-    || /easytier|tailscale|zerotier|wireguard|\bwg\b|\btun\b|\btap\b|\bvpn\b/.test(name)
+    || /easytier/.test(name)
     || /^10\.144\.144\./.test(address);
+}
+
+function easyTierAddressForPhone() {
+  return (networkAddressCandidates().find(isEasyTierInterface) || {}).address || "";
 }
 
 function lanAddressForPhone() {
   const candidates = networkAddressCandidates();
-  return (candidates.find(isPreferredOverlayInterface) || {}).address
-    || (candidates.find((entry) => /^192\.168\./.test(entry.address)) || {}).address
-    || (candidates.find((entry) => /^10\./.test(entry.address)) || {}).address
+  const nonEasyTierCandidates = candidates.filter((entry) => !isEasyTierInterface(entry));
+  return (nonEasyTierCandidates.find((entry) => /^192\.168\./.test(entry.address)) || {}).address
     || (candidates.find((entry) => /^172\.(1[6-9]|2\d|3[0-1])\./.test(entry.address)) || {}).address
+    || (nonEasyTierCandidates.find((entry) => /^10\./.test(entry.address)) || {}).address
+    || (candidates.find(isEasyTierInterface) || {}).address
     || (candidates[0] || {}).address
     || "127.0.0.1";
 }
 
+function isEasyTierHost(hostname) {
+  return /^10\.144\.144\./.test(normalizeIpAddress(hostname));
+}
+
+function localInterfaceHasAddress(hostname) {
+  const host = normalizeIpAddress(hostname);
+  return Boolean(host && localInterfaceAddresses().has(host));
+}
+
+function localConfiguredBaseUrl(value) {
+  try {
+    const raw = String(value || "").trim().replace(/\/+$/, "");
+    if (!raw) return "";
+    const url = new URL(raw);
+    if (!/^https?:$/.test(url.protocol)) return "";
+    if (!isUsablePhoneHost(url.hostname)) return "";
+    if (isEasyTierHost(url.hostname)) {
+      const easyTierAddress = easyTierAddressForPhone();
+      return easyTierAddress && normalizeIpAddress(url.hostname) === easyTierAddress
+        ? `${url.protocol}//${url.host}`
+        : "";
+    }
+    if (isLocalNotifyBaseUrl(url.href) && !localInterfaceHasAddress(url.hostname)) return "";
+    return `${url.protocol}//${url.host}`;
+  } catch (_) {
+    return "";
+  }
+}
+
+function configuredPhoneBaseUrl() {
+  return localConfiguredBaseUrl(CONNECT_PUBLIC_URL)
+    || localConfiguredBaseUrl(notifyConfigRaw().baseUrl);
+}
+
 function connectBaseUrl(req) {
-  if (CONNECT_PUBLIC_URL) return CONNECT_PUBLIC_URL.replace(/\/+$/, "");
+  const configured = configuredPhoneBaseUrl();
+  if (configured) return configured;
   const requestUrl = getUrl(req);
-  if (isUsablePhoneHost(requestUrl.hostname)) {
+  if (isUsablePhoneHost(requestUrl.hostname)
+    && (!isEasyTierHost(requestUrl.hostname) || localInterfaceHasAddress(requestUrl.hostname))) {
     return `${requestUrl.protocol}//${requestUrl.host}`;
   }
   return `${SERVER_PROTOCOL}://${lanAddressForPhone()}:${PORT}`;
@@ -383,6 +418,31 @@ function mobileConnectUrl(req) {
     return url.href;
   } catch (_) {
     return `${base}/#key=${encodeURIComponent(AUTH_KEY)}`;
+  }
+}
+
+function phoneHostFromRequest(req) {
+  try {
+    return new URL(connectBaseUrl(req)).hostname;
+  } catch (_) {
+    return lanAddressForPhone();
+  }
+}
+
+function ntfySubscribeUrlForPhone(req, config = notifyConfig()) {
+  if (!config || config.type !== "ntfy" || !config.ntfyUrl) return "";
+  try {
+    const url = new URL(config.ntfyUrl);
+    if (!/^https?:$/.test(url.protocol)) return "";
+    const host = normalizeIpAddress(url.hostname);
+    if (host === "127.0.0.1" || host === "0.0.0.0" || url.hostname.toLowerCase() === "localhost") {
+      url.hostname = phoneHostFromRequest(req);
+    }
+    url.username = "";
+    url.password = "";
+    return url.href;
+  } catch (_) {
+    return "";
   }
 }
 
@@ -1049,9 +1109,15 @@ function isCompletedStatus(status) {
   return /completed|failed|cancel|error|interrupted/i.test(statusText(status));
 }
 
+function isRunningStatus(status) {
+  const text = statusText(status).toLowerCase();
+  return /(running|active|queued|processing|inprogress|in_progress|in-progress|pending|started)/.test(text)
+    && !/(completed|failed|cancel|error|interrupted)/.test(text);
+}
+
 function isLiveTurn(turn) {
   const text = statusText(turn && turn.status).toLowerCase();
-  return /(running|active|queued|processing|inprogress|in_progress|in-progress)/.test(text)
+  return isRunningStatus(text)
     || (text === "interrupted" && turn && !turn.completedAt && !turn.durationMs);
 }
 
@@ -2265,7 +2331,7 @@ function readBody(req) {
 
 function readJsonFile(file, fallback) {
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
+    return JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
   } catch (_) {
     return fallback;
   }
@@ -2276,116 +2342,34 @@ function writeRuntimeJson(file, value) {
   fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
 }
 
-function normalizePushSubject(value) {
-  const subject = String(value || "").trim();
-  return subject || DEFAULT_PUSH_SUBJECT;
-}
-
-function isLocalhostPushSubject(value) {
-  const subject = String(value || "");
-  if (/\blocalhost\b|127\.0\.0\.1|\[::1\]/i.test(subject)) return true;
-  try {
-    const url = new URL(subject);
-    return url.hostname === "localhost"
-      || url.hostname === "127.0.0.1"
-      || url.hostname === "::1"
-      || url.hostname.endsWith(".localhost");
-  } catch (_) {
-    return false;
-  }
-}
-
-function storedPushSubject(existingSubject) {
-  const existing = normalizePushSubject(existingSubject);
-  if (process.env.CODEX_MOBILE_PUSH_SUBJECT) return PUSH_SUBJECT;
-  return isLocalhostPushSubject(existing) ? PUSH_SUBJECT : existing;
-}
-
-function loadPushVapidKeys() {
-  if (pushVapidKeys) return pushVapidKeys;
-  const existing = readJsonFile(PUSH_VAPID_FILE, null);
-  if (existing && existing.publicKey && existing.privateKey) {
-    const subject = storedPushSubject(existing.subject);
-    pushVapidKeys = {
-      publicKey: String(existing.publicKey),
-      privateKey: String(existing.privateKey),
-      subject,
-    };
-    if (subject !== existing.subject) {
-      writeRuntimeJson(PUSH_VAPID_FILE, Object.assign({}, existing, {
-        subject,
-        updatedAt: new Date().toISOString(),
-      }));
-    }
-  } else {
-    const generated = webPush.generateVAPIDKeys();
-    pushVapidKeys = {
-      publicKey: generated.publicKey,
-      privateKey: generated.privateKey,
-      subject: PUSH_SUBJECT,
-      createdAt: new Date().toISOString(),
-    };
-    writeRuntimeJson(PUSH_VAPID_FILE, pushVapidKeys);
-  }
-  webPush.setVapidDetails(pushVapidKeys.subject || PUSH_SUBJECT, pushVapidKeys.publicKey, pushVapidKeys.privateKey);
-  return pushVapidKeys;
-}
-
-function loadPushSubscriptions() {
-  if (pushSubscriptionsCache) return pushSubscriptionsCache;
-  const raw = readJsonFile(PUSH_SUBSCRIPTIONS_FILE, []);
-  pushSubscriptionsCache = Array.isArray(raw) ? raw.filter((entry) => entry && entry.endpoint) : [];
-  return pushSubscriptionsCache;
-}
-
-function savePushSubscriptions(subscriptions = loadPushSubscriptions()) {
-  pushSubscriptionsCache = subscriptions.filter((entry) => entry && entry.endpoint);
-  writeRuntimeJson(PUSH_SUBSCRIPTIONS_FILE, pushSubscriptionsCache);
-}
-
-function normalizePushSubscription(value) {
-  const sub = value && value.subscription ? value.subscription : value;
-  if (!sub || typeof sub !== "object") throw new Error("Push subscription is required");
-  if (!sub.endpoint || !sub.keys || !sub.keys.p256dh || !sub.keys.auth) {
-    throw new Error("Push subscription is incomplete");
-  }
-  return {
-    endpoint: String(sub.endpoint),
-    expirationTime: sub.expirationTime || null,
-    keys: {
-      p256dh: String(sub.keys.p256dh),
-      auth: String(sub.keys.auth),
-    },
-  };
-}
-
-function pushSubscriptionPublicStatus() {
-  return {
-    supported: true,
-    subscriptionCount: loadPushSubscriptions().length,
-  };
-}
-
-function prunePushSentTurns(now = Date.now()) {
+function pruneNotifySentTurns(now = Date.now()) {
   const maxAgeMs = 24 * 60 * 60 * 1000;
-  for (const [key, sentAt] of pushSentTurns) {
-    if (now - sentAt > maxAgeMs) pushSentTurns.delete(key);
+  for (const [key, sentAt] of notifySentTurns) {
+    if (now - sentAt > maxAgeMs) notifySentTurns.delete(key);
   }
 }
 
-function prunePushObservedTurns(now = Date.now()) {
+function pruneNotifyObservedTurns(now = Date.now()) {
   const maxAgeMs = 24 * 60 * 60 * 1000;
-  for (const [turnId, meta] of pushObservedTurns) {
-    if (!meta || now - Number(meta.observedAt || 0) > maxAgeMs) pushObservedTurns.delete(turnId);
+  for (const [turnId, meta] of notifyObservedTurns) {
+    if (!meta || now - Number(meta.observedAt || 0) > maxAgeMs) notifyObservedTurns.delete(turnId);
   }
-  while (pushObservedTurns.size > 1000) {
-    const firstKey = pushObservedTurns.keys().next().value;
+  for (const [threadId, meta] of notifyObservedThreads) {
+    if (!meta || now - Number(meta.observedAt || 0) > maxAgeMs) notifyObservedThreads.delete(threadId);
+  }
+  while (notifyObservedTurns.size > 1000) {
+    const firstKey = notifyObservedTurns.keys().next().value;
     if (!firstKey) break;
-    pushObservedTurns.delete(firstKey);
+    notifyObservedTurns.delete(firstKey);
+  }
+  while (notifyObservedThreads.size > 1000) {
+    const firstKey = notifyObservedThreads.keys().next().value;
+    if (!firstKey) break;
+    notifyObservedThreads.delete(firstKey);
   }
 }
 
-function pushTurnId(params) {
+function notifyTurnId(params) {
   return String((params && params.turn && params.turn.id) || (params && params.turnId) || "");
 }
 
@@ -2406,7 +2390,7 @@ function turnTimestampMs(params, field) {
   return timestampToMs((params && params.turn && params.turn[field]) || (params && params[field]));
 }
 
-function isOldPushTurnEvent(params, fields) {
+function isOldNotifyTurnEvent(params, fields) {
   for (const field of fields) {
     const timestamp = turnTimestampMs(params, field);
     if (timestamp) return timestamp < PROCESS_STARTED_AT_MS - 120000;
@@ -2423,6 +2407,16 @@ function compactOneLine(value, maxChars = 80) {
   const text = String(value || "").replace(/\s+/g, " ").trim();
   if (text.length <= maxChars) return text;
   return `${text.slice(0, Math.max(1, maxChars - 3))}...`;
+}
+
+function notificationPreviewText(value, maxChars = 220) {
+  const text = String(value || "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  return compactOneLine(text, maxChars);
 }
 
 function shortIdentifier(value) {
@@ -2442,7 +2436,7 @@ function notificationConversationTitle(value) {
   return title && !looksLikeThreadIdentifier(title) ? title : "Codex Mobile Web";
 }
 
-function pushTimestamp(ms = Date.now()) {
+function notificationTimestamp(ms = Date.now()) {
   const time = Number.isFinite(ms) && ms > 0 ? ms : Date.now();
   try {
     return new Intl.DateTimeFormat("zh-CN", {
@@ -2469,54 +2463,49 @@ function notifyConfigDisabled(value) {
   return /^(1|true|yes|on)$/i.test(String(value || ""));
 }
 
-function normalizeNotifyWebhookType(value, webhookUrl = "") {
+function notifyConfigEnabled(value, fallback = true) {
+  if (value === undefined || value === null || value === "") return fallback;
+  if (value === true) return true;
+  if (value === false) return false;
+  const text = String(value || "").trim().toLowerCase();
+  if (/^(1|true|yes|on)$/i.test(text)) return true;
+  if (/^(0|false|no|off)$/i.test(text)) return false;
+  return fallback;
+}
+
+function normalizeNotifyType(value, ntfyUrl = "") {
   const type = String(value || "").trim().toLowerCase();
-  if (type === "wecom" || type === "wechat-work" || type === "wxwork" || type === "qiyeweixin") return "wecom";
-  if (type === "ilink" || type === "openilink" || type === "ilink-hub") return "openilink";
-  if (type === "generic" || type === "json") return "generic";
-  return /qyapi\.weixin\.qq\.com\/cgi-bin\/webhook\/send/i.test(String(webhookUrl || ""))
-    ? "wecom"
-    : "generic";
+  if (type === "ntfy") return "ntfy";
+  return ntfyUrl ? "ntfy" : "";
+}
+
+function ntfyUrlFromConfig(fileConfig = {}) {
+  const direct = String(NTFY_URL || fileConfig.ntfyUrl || fileConfig.ntfyTopicUrl || "").trim();
+  if (direct) return direct;
+  const topic = String(NTFY_TOPIC || fileConfig.ntfyTopic || fileConfig.topic || "").trim().replace(/^\/+|\/+$/g, "");
+  if (!topic) return "";
+  const server = String(NTFY_SERVER || fileConfig.ntfyServer || fileConfig.ntfyBaseUrl || "https://ntfy.sh").trim().replace(/\/+$/g, "");
+  return `${server}/${encodeURIComponent(topic)}`;
 }
 
 function notifyConfig() {
   const fileConfig = notifyConfigRaw();
-  const webhookUrl = String(NOTIFY_WEBHOOK_URL
-    || fileConfig.wecomWebhookUrl
-    || fileConfig.wechatWebhookUrl
-    || fileConfig.webhookUrl
-    || "").trim();
+  const ntfyUrl = String(ntfyUrlFromConfig(fileConfig) || "").trim();
   const disabled = NOTIFY_DISABLED || notifyConfigDisabled(fileConfig.disabled);
-  const ilink = fileConfig.ilink && typeof fileConfig.ilink === "object" ? fileConfig.ilink : {};
-  const hubUrl = String(ILINK_HUB_URL || fileConfig.hubUrl || fileConfig.openilinkHubUrl || ilink.hubUrl || "").trim();
-  const appToken = String(ILINK_APP_TOKEN || fileConfig.appToken || fileConfig.openilinkAppToken || ilink.appToken || "").trim();
-  const botToken = String(ILINK_BOT_TOKEN || fileConfig.botToken || fileConfig.openilinkBotToken || ilink.botToken || "").trim();
-  const ilinkBaseUrl = String(ILINK_API_BASE_URL || fileConfig.ilinkBaseUrl || fileConfig.openilinkBaseUrl || ilink.apiBaseUrl || ilink.baseurl || ilink.baseUrl || ILINK_DEFAULT_API_BASE_URL).trim();
-  const accountId = String(ILINK_ACCOUNT_ID || fileConfig.accountId || fileConfig.ilinkBotId || fileConfig.openilinkBotId || ilink.accountId || ilink.ilinkBotId || "").trim();
-  const toUserId = String(ILINK_TO_USER_ID || fileConfig.toUserId || fileConfig.openilinkToUserId || ilink.toUserId || "").trim();
-  const contextToken = String(ILINK_CONTEXT_TOKEN || fileConfig.contextToken || fileConfig.openilinkContextToken || ilink.contextToken || "").trim();
-  let type = normalizeNotifyWebhookType(NOTIFY_WEBHOOK_TYPE || fileConfig.type, webhookUrl);
-  if (type === "generic" && !webhookUrl && hubUrl) type = "openilink";
-  if (type === "generic" && !webhookUrl && botToken) type = "openilink";
-  const openilinkHubConfigured = Boolean(hubUrl && appToken && toUserId && contextToken);
-  const openilinkDirectConfigured = Boolean(botToken && toUserId && contextToken);
-  const openilinkConfigured = openilinkHubConfigured || openilinkDirectConfigured;
-  const webhookConfigured = Boolean(webhookUrl);
-  const configured = type === "openilink" ? openilinkConfigured : webhookConfigured;
+  const type = normalizeNotifyType(fileConfig.type, ntfyUrl);
+  const configured = type === "ntfy" && Boolean(ntfyUrl);
   const linkAuth = String(NOTIFY_LINK_AUTH || fileConfig.linkAuth || "").trim().toLowerCase();
   return {
     configured,
     enabled: configured && !disabled,
     disabled,
     type,
-    webhookUrl,
-    hubUrl,
-    appToken,
-    botToken,
-    ilinkBaseUrl,
-    accountId,
-    toUserId,
-    contextToken,
+    ntfyUrl,
+    ntfyToken: String(NTFY_TOKEN || fileConfig.ntfyToken || fileConfig.token || "").trim(),
+    ntfyAuthorization: String(NTFY_AUTHORIZATION || fileConfig.ntfyAuthorization || fileConfig.authorization || "").trim(),
+    ntfyPriority: String(NTFY_PRIORITY || fileConfig.ntfyPriority || fileConfig.priority || "").trim(),
+    ntfyTags: String(NTFY_TAGS || fileConfig.ntfyTags || fileConfig.tags || "").trim(),
+    ntfyClick: notifyConfigEnabled(fileConfig.ntfyClick, true),
     baseUrl: String(NOTIFY_BASE_URL || fileConfig.baseUrl || CONNECT_PUBLIC_URL || "").trim(),
     linkAuth,
     timeoutMs: Math.max(1000, Number(fileConfig.timeoutMs || NOTIFY_TIMEOUT_MS)),
@@ -2534,7 +2523,8 @@ function notifyPublicStatus() {
 }
 
 function notificationExternalUrl(threadId, config = notifyConfig()) {
-  const base = String(config.baseUrl || "").trim().replace(/\/+$/, "");
+  const base = localConfiguredBaseUrl(config.baseUrl)
+    || `${SERVER_PROTOCOL}://${lanAddressForPhone()}:${PORT}`;
   if (!base) return "";
   try {
     const url = new URL(notificationUrlForThread(threadId), `${base}/`);
@@ -2549,24 +2539,26 @@ function notificationExternalUrl(threadId, config = notifyConfig()) {
   }
 }
 
-function postJson(urlString, payload, timeoutMs = NOTIFY_TIMEOUT_MS) {
-  return postJsonWithHeaders(urlString, payload, timeoutMs);
+function postTextWithHeaders(urlString, body, timeoutMs = NOTIFY_TIMEOUT_MS, extraHeaders = {}) {
+  return postBodyWithHeaders(urlString, String(body || ""), timeoutMs, Object.assign({
+    "Content-Type": "text/plain; charset=utf-8",
+  }, extraHeaders));
 }
 
-function postJsonWithHeaders(urlString, payload, timeoutMs = NOTIFY_TIMEOUT_MS, extraHeaders = {}) {
+function postBodyWithHeaders(urlString, body, timeoutMs = NOTIFY_TIMEOUT_MS, extraHeaders = {}) {
   return new Promise((resolve, reject) => {
     let parsed;
     try {
       parsed = new URL(String(urlString || ""));
     } catch (_) {
-      reject(new Error("Invalid notification webhook URL"));
+      reject(new Error("Invalid ntfy notification URL"));
       return;
     }
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-      reject(new Error("Notification webhook URL must be http or https"));
+      reject(new Error("ntfy notification URL must be http or https"));
       return;
     }
-    const body = JSON.stringify(payload);
+    const requestBody = Buffer.from(String(body || ""), "utf8");
     const client = parsed.protocol === "https:" ? https : http;
     const req = client.request({
       method: "POST",
@@ -2574,8 +2566,7 @@ function postJsonWithHeaders(urlString, payload, timeoutMs = NOTIFY_TIMEOUT_MS, 
       port: parsed.port || undefined,
       path: `${parsed.pathname}${parsed.search}`,
       headers: {
-        "Content-Type": "application/json; charset=utf-8",
-        "Content-Length": Buffer.byteLength(body),
+        "Content-Length": requestBody.length,
         "User-Agent": `codex-mobile-web/${APP_VERSION}`,
         ...extraHeaders,
       },
@@ -2590,7 +2581,7 @@ function postJsonWithHeaders(urlString, payload, timeoutMs = NOTIFY_TIMEOUT_MS, 
         const responseBody = Buffer.concat(chunks).toString("utf8");
         const statusCode = Number(res.statusCode || 0);
         if (statusCode < 200 || statusCode >= 300) {
-          const err = new Error(`Notification webhook returned HTTP ${statusCode}`);
+          const err = new Error(`ntfy notification returned HTTP ${statusCode}`);
           err.statusCode = statusCode;
           err.body = responseBody.slice(0, 500);
           reject(err);
@@ -2600,10 +2591,10 @@ function postJsonWithHeaders(urlString, payload, timeoutMs = NOTIFY_TIMEOUT_MS, 
       });
     });
     req.setTimeout(Math.max(1000, Number(timeoutMs) || NOTIFY_TIMEOUT_MS), () => {
-      req.destroy(new Error("Notification webhook timed out"));
+      req.destroy(new Error("ntfy notification timed out"));
     });
     req.on("error", reject);
-    req.write(body);
+    req.write(requestBody);
     req.end();
   });
 }
@@ -2612,11 +2603,12 @@ function notifyMessageFromPayload(payload, meta = {}, config = notifyConfig()) {
   const data = payload && payload.data ? payload.data : {};
   const threadId = String(data.threadId || meta.threadId || "");
   const completedAt = Number(data.completedAt || meta.completedAt || Date.now());
+  const body = notificationPreviewText(data.replyPreview || meta.replyPreview || (payload && payload.body) || "Codex turn completed");
   return {
     kind: "turn_completed",
     heading: "Codex turn completed",
     title: notificationConversationTitle((payload && payload.title) || meta.threadTitle),
-    body: compactOneLine((payload && payload.body) || "Codex turn completed", 180),
+    body,
     threadId,
     turnId: String(data.turnId || meta.turnId || ""),
     occurredAt: completedAt,
@@ -2624,186 +2616,111 @@ function notifyMessageFromPayload(payload, meta = {}, config = notifyConfig()) {
   };
 }
 
-function wecomMarkdownContent(message) {
-  const lines = [
-    `**${message.heading || "Codex notification"}**`,
-    `> Conversation: ${message.title || "Codex Mobile Web"}`,
-    `> Time: ${pushTimestamp(message.occurredAt)}`,
-  ];
-  if (message.body) lines.push(`> Detail: ${message.body}`);
-  if (message.url) lines.push(`[Open Mobile Web](${message.url})`);
+function ntfyNotificationBody(message) {
+  const lines = [];
+  if (message && message.body) lines.push(notificationPreviewText(message.body, 260));
+  else lines.push(notificationPreviewText((message && message.heading) || "Codex Mobile Web", 260));
+  if (message && message.url) lines.push(`Open Mobile Web: ${message.url}`);
   return lines.join("\n");
 }
 
-function notifyWebhookPayload(type, message) {
-  if (type === "wecom") {
-    return {
-      msgtype: "markdown",
-      markdown: {
-        content: wecomMarkdownContent(message),
-      },
-    };
+function ntfyNotificationTitle(message) {
+  return compactOneLine((message && (message.title || message.heading)) || "", 120);
+}
+
+function ntfyPublishUrl(config, message) {
+  const urlString = String(config && config.ntfyUrl || "");
+  const title = ntfyNotificationTitle(message);
+  if (!title) return urlString;
+  try {
+    const url = new URL(urlString);
+    url.searchParams.set("title", title);
+    return url.href;
+  } catch (_) {
+    return urlString;
   }
-  return {
-    event: message.kind || "codex.notification",
-    title: message.title,
-    heading: message.heading,
-    body: message.body,
-    url: message.url,
-    turnId: message.turnId,
-    occurredAt: new Date(message.occurredAt || Date.now()).toISOString(),
-  };
 }
 
-function openIlinkMessageContent(message, options = {}) {
-  const msg = message || {};
-  const includeUrl = options.includeUrl !== false;
-  const lines = [
-    msg.heading || "Codex notification",
-    `Conversation: ${notificationConversationTitle(msg.title)}`,
-    `Time: ${pushTimestamp(msg.occurredAt)}`,
-  ];
-  if (msg.body) lines.push(`Detail: ${msg.body}`);
-  if (msg.url && includeUrl) {
-    lines.push("Open Mobile Web:");
-    lines.push(msg.url);
-  } else if (msg.url) {
-    lines.push("Open Mobile Web link follows.");
-  }
-  return lines.join("\n");
-}
-
-function openIlinkMessageParts(message) {
-  if (!message || !message.url) return [openIlinkMessageContent(message)];
-  return [
-    openIlinkMessageContent(message, { includeUrl: false }),
-    message.url,
-  ];
-}
-
-function ilinkApiBaseUrl(value = "") {
-  return String(value || ILINK_DEFAULT_API_BASE_URL).trim().replace(/\/+$/, "");
-}
-
-function ilinkApiUrl(baseUrl, apiPath, query = null) {
-  const url = new URL(apiPath.replace(/^\/+/, ""), `${ilinkApiBaseUrl(baseUrl)}/`);
-  if (query && typeof query === "object") {
-    for (const [key, value] of Object.entries(query)) {
-      if (value !== undefined && value !== null && value !== "") url.searchParams.set(key, String(value));
-    }
-  }
-  return url.href;
-}
-
-function randomWechatUin() {
-  const value = crypto.randomInt(100_000_000, 2_147_483_647);
-  return String(value);
-}
-
-function ilinkHeaders(botToken = "", extra = {}) {
-  const headers = Object.assign({
-    "X-WECHAT-UIN": randomWechatUin(),
-  }, extra);
-  if (botToken) {
-    headers.Authorization = `Bearer ${botToken}`;
-    headers.AuthorizationType = "ilink_bot_token";
+function ntfyHeaders(config, message) {
+  const headers = {};
+  const priority = String(config.ntfyPriority || "").trim();
+  if (priority) headers.Priority = priority;
+  const tags = String(config.ntfyTags || "").trim();
+  if (tags) headers.Tags = tags;
+  if (message.url && config.ntfyClick !== false) headers.Click = message.url;
+  if (config.ntfyAuthorization) {
+    headers.Authorization = config.ntfyAuthorization;
+  } else if (config.ntfyToken) {
+    headers.Authorization = `Bearer ${config.ntfyToken}`;
   }
   return headers;
 }
 
-function ilinkBaseInfo() {
-  return { channel_version: `codex-mobile-web-${APP_VERSION}` };
+async function sendNtfyNotification(config, message) {
+  const result = await postTextWithHeaders(
+    ntfyPublishUrl(config, message),
+    ntfyNotificationBody(message),
+    config.timeoutMs,
+    ntfyHeaders(config, message),
+  );
+  return { configured: true, sent: 1, type: "ntfy", statusCode: result.statusCode };
 }
 
-async function ilinkGetJson(url, timeoutMs = NOTIFY_TIMEOUT_MS, headers = {}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.max(1000, timeoutMs));
-  try {
-    const res = await fetch(url, {
-      method: "GET",
-      headers,
-      signal: controller.signal,
-    });
-    const text = await res.text();
-    if (!res.ok) throw new Error(`iLink HTTP ${res.status}: ${text.slice(0, 240)}`);
-    return text ? JSON.parse(text) : {};
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function ilinkPostJson(baseUrl, apiPath, payload, botToken = "", timeoutMs = NOTIFY_TIMEOUT_MS, headers = {}) {
-  const result = await postJsonWithHeaders(ilinkApiUrl(baseUrl, apiPath), payload, timeoutMs, ilinkHeaders(botToken, headers));
-  try {
-    return result.body ? JSON.parse(result.body) : {};
-  } catch (_) {
-    return { rawBody: result.body };
-  }
-}
-
-function openIlinkSendUrl(config) {
-  const base = String(config.hubUrl || "").trim().replace(/\/+$/, "");
-  if (!base) return "";
-  return `${base}/bot/v1/messages/send`;
-}
-
-async function sendIlinkDirectText(config, toUserId, content, contextToken) {
-  const clientId = crypto.randomBytes(12).toString("hex");
-  const result = await ilinkPostJson(config.ilinkBaseUrl, "/ilink/bot/sendmessage", {
-    msg: {
-      from_user_id: "",
-      to_user_id: toUserId,
-      client_id: clientId,
-      message_type: 2,
-      message_state: 2,
-      item_list: [{
-        type: 1,
-        text_item: { text: content },
-      }],
-      context_token: contextToken,
-    },
-    base_info: ilinkBaseInfo(),
-  }, config.botToken, config.timeoutMs);
-  return result;
-}
-
-async function sendOpenIlinkNotification(config, message) {
-  const parts = openIlinkMessageParts(message).filter((part) => String(part || "").trim());
-  if (config.botToken) {
-    for (const part of parts) {
-      await sendIlinkDirectText(config, config.toUserId, part, config.contextToken);
-    }
-    return { configured: true, sent: parts.length, type: "openilink", mode: "direct" };
-  }
-  let result = null;
-  for (const part of parts) {
-    result = await postJsonWithHeaders(openIlinkSendUrl(config), {
-      to_user_id: config.toUserId,
-      content: part,
-      context_token: config.contextToken,
-    }, config.timeoutMs, {
-      Authorization: `Bearer ${config.appToken}`,
-    });
-  }
-  return { configured: true, sent: parts.length, type: "openilink", statusCode: result && result.statusCode };
-}
-
-function assertWeComWebhookOk(result) {
-  let parsed = null;
-  try {
-    parsed = JSON.parse(String(result && result.body || "{}"));
-  } catch (_) {
-    return;
-  }
-  if (Number(parsed.errcode || 0) === 0) return;
-  throw new Error(`WeCom webhook rejected notification: ${parsed.errcode} ${parsed.errmsg || ""}`.trim());
-}
-
-async function sendNotifyWebhook(payload, meta = {}) {
+async function sendNotifyPayload(payload, meta = {}) {
   return sendNotifyMessage(notifyMessageFromPayload(payload, meta));
 }
 
-async function sendNotifyMessage(message) {
+function notifyAuditSummary(message) {
+  const msg = message || {};
+  return {
+    kind: String(msg.kind || ""),
+    heading: compactOneLine(msg.heading || "", 80),
+    title: compactOneLine(msg.title || "", 100),
+    threadId: String(msg.threadId || ""),
+    turnId: String(msg.turnId || ""),
+    requestId: String(msg.requestId || ""),
+    hasUrl: Boolean(msg.url),
+  };
+}
+
+function writeNotifyAudit(event, details = {}) {
+  try {
+    fs.mkdirSync(path.dirname(NOTIFY_AUDIT_FILE), { recursive: true });
+    trimLogFile(NOTIFY_AUDIT_FILE, 2 * 1024 * 1024, 512 * 1024);
+    fs.appendFileSync(NOTIFY_AUDIT_FILE, `${JSON.stringify(Object.assign({
+      ts: new Date().toISOString(),
+      event,
+    }, safeLogDetails(details)))}\n`, "utf8");
+  } catch (_) {}
+}
+
+function readNotifyAudit(limit = 80) {
+  try {
+    const lines = fs.readFileSync(NOTIFY_AUDIT_FILE, "utf8")
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .slice(-Math.max(1, Math.min(500, Number(limit) || 80)));
+    return lines.map((line) => {
+      try {
+        return JSON.parse(line);
+      } catch (_) {
+        return { raw: line };
+      }
+    });
+  } catch (_) {
+    return [];
+  }
+}
+
+function notifyDeliveriesPayload(limit = 80) {
+  return {
+    data: readNotifyAudit(limit),
+    queueDepth: notifyQueue.length,
+    running: notifyQueueRunning,
+  };
+}
+
+async function sendNotifyMessageNow(message) {
   const config = notifyConfig();
   if (!config.enabled) {
     return { configured: config.configured, sent: 0, skipped: config.disabled ? "disabled" : "not_configured" };
@@ -2811,10 +2728,84 @@ async function sendNotifyMessage(message) {
   const prepared = Object.assign({}, message, {
     url: message && message.url ? message.url : notificationExternalUrl(message && message.threadId, config),
   });
-  if (config.type === "openilink") return sendOpenIlinkNotification(config, prepared);
-  const result = await postJson(config.webhookUrl, notifyWebhookPayload(config.type, prepared), config.timeoutMs);
-  if (config.type === "wecom") assertWeComWebhookOk(result);
-  return { configured: true, sent: 1, type: config.type, statusCode: result.statusCode };
+  if (config.type === "ntfy") return sendNtfyNotification(config, prepared);
+  return { configured: config.configured, sent: 0, skipped: "unsupported_type" };
+}
+
+function scheduleNotifyQueue() {
+  if (notifyQueueRunning) return;
+  notifyQueueRunning = true;
+  setImmediate(() => drainNotifyQueue().catch((err) => {
+    notifyQueueRunning = false;
+    console.error(`[notify] queue failed: ${err.message || String(err)}`);
+    if (notifyQueue.length) scheduleNotifyQueue();
+  }));
+}
+
+async function drainNotifyQueue() {
+  while (notifyQueue.length) {
+    const item = notifyQueue.shift();
+    item.attempts += 1;
+    writeNotifyAudit("send_start", {
+      id: item.id,
+      attempt: item.attempts,
+      queuedMs: Date.now() - item.createdAt,
+      message: notifyAuditSummary(item.message),
+    });
+    try {
+      const result = await sendNotifyMessageNow(item.message);
+      writeNotifyAudit(result && result.skipped ? "send_skipped" : "send_ok", {
+        id: item.id,
+        attempt: item.attempts,
+        result,
+        message: notifyAuditSummary(item.message),
+      });
+      item.resolve(result);
+    } catch (err) {
+      const error = err.message || String(err);
+      const retryDelay = err && err.notifyNoRetry ? 0 : NOTIFY_RETRY_DELAYS_MS[item.attempts - 1] || 0;
+      writeNotifyAudit(retryDelay ? "send_retry" : "send_failed", {
+        id: item.id,
+        attempt: item.attempts,
+        retryDelay,
+        error,
+        message: notifyAuditSummary(item.message),
+      });
+      if (retryDelay) {
+        const timer = setTimeout(() => {
+          notifyQueue.push(item);
+          scheduleNotifyQueue();
+        }, retryDelay);
+        if (timer && typeof timer.unref === "function") timer.unref();
+      } else {
+        item.reject(err);
+      }
+    }
+    if (notifyQueue.length && NOTIFY_QUEUE_INTERVAL_MS > 0) await sleep(NOTIFY_QUEUE_INTERVAL_MS);
+  }
+  notifyQueueRunning = false;
+  if (notifyQueue.length) scheduleNotifyQueue();
+}
+
+function sendNotifyMessage(message) {
+  return new Promise((resolve, reject) => {
+    const id = `${Date.now().toString(36)}-${(++notifyQueueSeq).toString(36)}`;
+    const item = {
+      id,
+      message,
+      attempts: 0,
+      createdAt: Date.now(),
+      resolve,
+      reject,
+    };
+    notifyQueue.push(item);
+    writeNotifyAudit("queued", {
+      id,
+      depth: notifyQueue.length,
+      message: notifyAuditSummary(message),
+    });
+    scheduleNotifyQueue();
+  });
 }
 
 function serverRequestNotificationHeading(method) {
@@ -2825,18 +2816,57 @@ function serverRequestNotificationHeading(method) {
   return "Codex action required";
 }
 
+function compactJsonOneLine(value, maxChars = 120) {
+  if (value === undefined || value === null || value === "" || value === true) return "";
+  if (typeof value === "string") return compactOneLine(value, maxChars);
+  try {
+    return compactOneLine(JSON.stringify(value), maxChars);
+  } catch (_) {
+    return compactOneLine(String(value), maxChars);
+  }
+}
+
+function permissionRequestNotificationText(params = {}) {
+  const permissions = params && params.permissions && typeof params.permissions === "object" ? params.permissions : {};
+  const labels = [];
+  if (permissions.network) {
+    const detail = compactJsonOneLine(permissions.network, 90);
+    labels.push(detail ? `网络权限 ${detail}` : "网络权限");
+  }
+  if (permissions.fileSystem) {
+    const detail = compactJsonOneLine(permissions.fileSystem, 90);
+    labels.push(detail ? `文件系统权限 ${detail}` : "文件系统权限");
+  }
+  for (const key of Object.keys(permissions)) {
+    if (key === "network" || key === "fileSystem") continue;
+    const detail = compactJsonOneLine(permissions[key], 90);
+    labels.push(detail ? `${key} 权限 ${detail}` : `${key} 权限`);
+  }
+  const base = labels.length ? `请求${labels.join("、")}` : "请求权限";
+  const reason = compactOneLine(params.reason || "", 90);
+  return compactOneLine(reason ? `${base}：${reason}` : base, 180);
+}
+
+function isCommandApprovalMethod(method) {
+  return method === "item/commandExecution/requestApproval" || method === "execCommandApproval";
+}
+
+function commandRequestNotificationText(params = {}) {
+  return compactOneLine(params.reason || "命令需要批准", 180);
+}
+
 function serverRequestNotificationDetail(publicRequest) {
   const method = publicRequest && publicRequest.method;
   const params = publicRequest && publicRequest.params ? publicRequest.params : {};
-  if (method === "item/commandExecution/requestApproval" || method === "execCommandApproval") {
-    return compactOneLine(params.command || params.reason || "Command needs approval", 180);
+  if (isCommandApprovalMethod(method)) {
+    return commandRequestNotificationText(params);
   }
   if (method === "item/fileChange/requestApproval" || method === "applyPatchApproval") {
     const names = Array.isArray(params.fileNames) && params.fileNames.length ? params.fileNames.join(", ") : "";
     return compactOneLine(names || params.reason || "File change needs approval", 180);
   }
   if (method === "item/permissions/requestApproval") {
-    return compactOneLine(params.reason || compactStructured(params.permissions || {}) || "Permission needs approval", 180);
+    return permissionRequestNotificationText(params);
   }
   if (method === "item/tool/requestUserInput") {
     const question = Array.isArray(params.questions) && params.questions[0] ? params.questions[0] : null;
@@ -2851,12 +2881,16 @@ function serverRequestNotificationDetail(publicRequest) {
 function serverRequestNotificationMessage(request) {
   const publicRequest = publicServerRequest(request);
   const threadId = String(publicRequest.params.threadId || "");
-  const title = pushThreadTitle({ threadId }, threadId);
+  const threadTitle = notifyThreadTitle({ threadId }, threadId);
+  const detail = serverRequestNotificationDetail(publicRequest);
+  const commandRequest = isCommandApprovalMethod(publicRequest.method);
+  const permissionRequest = publicRequest.method === "item/permissions/requestApproval";
   return {
     kind: "codex.action_required",
+    method: publicRequest.method,
     heading: serverRequestNotificationHeading(publicRequest.method),
-    title: compactOneLine(title || "Codex Mobile Web", 120),
-    body: serverRequestNotificationDetail(publicRequest),
+    title: permissionRequest ? compactOneLine(detail || "需要批准", 120) : compactOneLine(threadTitle || "Codex Mobile Web", 120),
+    body: permissionRequest && threadTitle ? `会话：${compactOneLine(threadTitle, 180)}` : detail,
     threadId,
     requestId: String(publicRequest.id || ""),
     occurredAt: Number(request && request.receivedAt) || Date.now(),
@@ -2866,321 +2900,32 @@ function serverRequestNotificationMessage(request) {
 
 function maybeSendServerRequestNotification(request) {
   if (!request || !ACTIONABLE_SERVER_REQUEST_METHODS.has(request.method)) return;
-  sendNotifyMessage(serverRequestNotificationMessage(request)).catch((err) => {
-    console.error(`[notify] server request notification failed: ${err.message || String(err)}`);
-  });
-}
-
-function pruneIlinkSetupSessions(now = Date.now()) {
-  for (const [id, session] of ilinkSetupSessions) {
-    if (!session || now - Number(session.startedAt || 0) > ILINK_SETUP_SESSION_TTL_MS) {
-      ilinkSetupSessions.delete(id);
-    }
-  }
-}
-
-function publicIlinkSetupSession(session) {
-  if (!session) return null;
-  return {
-    id: session.id,
-    phase: session.phase,
-    status: session.status || "",
-    bindCode: session.bindCode,
-    qrSvg: session.qrSvg || "",
-    qrUrl: session.qrUrl || "",
-    error: session.error || "",
-    boundUserId: session.boundUserId || "",
-    configured: session.phase === "bound",
-    expiresAt: new Date(Number(session.startedAt || Date.now()) + ILINK_SETUP_SESSION_TTL_MS).toISOString(),
-  };
-}
-
-async function ilinkGetBotQRCode(baseUrl = ILINK_DEFAULT_API_BASE_URL) {
-  const result = await ilinkGetJson(ilinkApiUrl(baseUrl, "/ilink/bot/get_bot_qrcode", { bot_type: 3 }), NOTIFY_TIMEOUT_MS, {
-    "iLink-App-ClientVersion": `codex-mobile-web-${APP_VERSION}`,
-  });
-  return {
-    qrcode: String(result.qrcode || result.qr_code || ""),
-    qrUrl: String(result.qrcode_img_content || result.qrcode_url || result.url || result.qrcode || ""),
-    raw: result,
-  };
-}
-
-async function ilinkGetQRCodeStatus(baseUrl, qrcode) {
-  const result = await ilinkGetJson(ilinkApiUrl(baseUrl, "/ilink/bot/get_qrcode_status", { qrcode }), NOTIFY_TIMEOUT_MS + 30_000, {
-    "iLink-App-ClientVersion": `codex-mobile-web-${APP_VERSION}`,
-  });
-  const status = String(result.status || result.state || "");
-  return {
-    status,
-    confirmed: status === "confirmed" || Boolean(result.bot_token || result.ilink_bot_id || result.account_id),
-    expired: status === "expired" || status === "cancelled" || status === "timeout",
-    botToken: String(result.bot_token || result.botToken || ""),
-    accountId: String(result.ilink_bot_id || result.account_id || result.accountId || ""),
-    baseUrl: String(result.baseurl || result.base_url || result.baseUrl || baseUrl || ILINK_DEFAULT_API_BASE_URL),
-    ilinkUserId: String(result.ilink_user_id || result.user_id || ""),
-    raw: result,
-  };
-}
-
-function ilinkUpdateMessages(result) {
-  const candidates = [
-    result && result.msgs,
-    result && result.messages,
-    result && result.update_list,
-    result && result.updates,
-  ];
-  for (const value of candidates) {
-    if (Array.isArray(value)) return value;
-  }
-  return [];
-}
-
-function ilinkUpdateBuffer(result, fallback = "") {
-  return String((result && (result.get_updates_buf || result.next_get_updates_buf || result.updates_buf || result.nextBuf)) || fallback || "");
-}
-
-async function ilinkGetUpdates(credentials, getUpdatesBuf = "") {
-  const result = await ilinkPostJson(credentials.baseUrl, "/ilink/bot/getupdates", {
-    get_updates_buf: getUpdatesBuf || "",
-    base_info: ilinkBaseInfo(),
-  }, credentials.botToken, NOTIFY_TIMEOUT_MS + 30_000);
-  return {
-    buf: ilinkUpdateBuffer(result, getUpdatesBuf),
-    messages: ilinkUpdateMessages(result),
-    raw: result,
-  };
-}
-
-function textFromIlinkMessage(message) {
-  const parts = [];
-  for (const item of (message && message.item_list) || (message && message.items) || []) {
-    const text = item && (item.text || (item.text_item && item.text_item.text) || (item.textItem && item.textItem.text));
-    if (text) parts.push(String(text));
-  }
-  return parts.join("\n").trim();
-}
-
-function userIdFromIlinkMessage(message) {
-  return String((message && (message.from_user_id || message.fromUserId || message.sender_user_id || message.senderUserId))
-    || (message && message.from && (message.from.user_id || message.from.id))
-    || "");
-}
-
-function contextTokenFromIlinkMessage(message) {
-  return String((message && (message.context_token || message.contextToken))
-    || (message && message.context && (message.context.token || message.context.context_token))
-    || "");
-}
-
-function isIlinkBindMessage(message, bindCode) {
-  const text = textFromIlinkMessage(message).replace(/\s+/g, " ").trim().toLowerCase();
-  const code = String(bindCode || "").toLowerCase();
-  return Boolean(text && code && (
-    text === `/bind codex ${code}`
-    || text === `bind codex ${code}`
-    || text === code
-    || text.includes(`/bind codex ${code}`)
-  ));
-}
-
-function isIlinkBindableMessage(message, bindCode, options = {}) {
-  const userId = userIdFromIlinkMessage(message);
-  const contextToken = contextTokenFromIlinkMessage(message);
-  if (!userId || !contextToken) return false;
-  if (isIlinkBindMessage(message, bindCode)) return true;
-  if (!options.allowAnyMessage) return false;
-  return Boolean(textFromIlinkMessage(message).trim());
-}
-
-function defaultNotifyBaseUrl() {
-  return `${SERVER_PROTOCOL}://${lanAddressForPhone()}:${PORT}`;
-}
-
-function saveIlinkNotifyConfig(session, message) {
-  const existing = notifyConfigRaw();
-  const toUserId = userIdFromIlinkMessage(message);
-  const contextToken = contextTokenFromIlinkMessage(message);
-  if (!toUserId || !contextToken) throw new Error("Bind message did not include user id or context token");
-  const next = Object.assign({}, existing, {
-    type: "openilink",
-    ilinkBaseUrl: session.credentials.baseUrl,
-    accountId: session.credentials.accountId,
-    botToken: session.credentials.botToken,
-    toUserId,
-    contextToken,
-    baseUrl: existing.baseUrl || defaultNotifyBaseUrl(),
-    boundAt: new Date().toISOString(),
-  });
-  writeRuntimeJson(NOTIFY_CONFIG_FILE, next);
-  session.boundUserId = toUserId;
-  session.phase = "bound";
-  session.status = "bound";
-  session.error = "";
-  return next;
-}
-
-function sendIlinkBindConfirmation(session, message) {
-  const config = {
-    ilinkBaseUrl: session.credentials.baseUrl,
-    botToken: session.credentials.botToken,
-    timeoutMs: NOTIFY_TIMEOUT_MS,
-  };
-  sendIlinkDirectText(config, userIdFromIlinkMessage(message), "Codex Mobile Web notifications are now bound.", contextTokenFromIlinkMessage(message))
+  sendNotifyMessage(serverRequestNotificationMessage(request))
+    .then((result) => {
+      if (result && result.sent) {
+        console.log(`[notify] server request sent type=${result.type || "unknown"} sent=${result.sent} method=${request.method} id=${shortIdentifier(request.id)}`);
+      }
+    })
     .catch((err) => {
-      console.error(`[notify] iLink bind confirmation failed: ${err.message || String(err)}`);
+      console.error(`[notify] server request notification failed: ${err.message || String(err)}`);
     });
 }
 
-async function pollIlinkBindSession(session) {
-  session.bindPollRunning = true;
-  let buf = "";
-  let drainedInitialBatch = false;
+function isLocalNotifyBaseUrl(value) {
   try {
-    while (ilinkSetupSessions.get(session.id) === session && session.phase === "binding") {
-      if (Date.now() - session.startedAt > ILINK_SETUP_SESSION_TTL_MS) {
-        session.phase = "expired";
-        session.status = "expired";
-        return;
-      }
-      const updates = await ilinkGetUpdates(session.credentials, buf);
-      buf = updates.buf || buf;
-      session.getUpdatesBuf = buf;
-      const messages = updates.messages || [];
-      if (!drainedInitialBatch && messages.length) {
-        const explicit = messages.find((message) => isIlinkBindMessage(message, session.bindCode));
-        if (explicit) {
-          saveIlinkNotifyConfig(session, explicit);
-          sendIlinkBindConfirmation(session, explicit);
-          return;
-        }
-        drainedInitialBatch = true;
-        await sleep(1000);
-        continue;
-      }
-      drainedInitialBatch = true;
-      for (const message of messages) {
-        if (!isIlinkBindableMessage(message, session.bindCode, { allowAnyMessage: true })) continue;
-        saveIlinkNotifyConfig(session, message);
-        sendIlinkBindConfirmation(session, message);
-        return;
-      }
-      await sleep(1000);
-    }
-  } catch (err) {
-    session.phase = "error";
-    session.status = "error";
-    session.error = err.message || String(err);
-  } finally {
-    session.bindPollRunning = false;
+    const host = new URL(String(value || "")).hostname.toLowerCase();
+    return host === "localhost"
+      || host === "127.0.0.1"
+      || host.startsWith("192.168.")
+      || host.startsWith("10.")
+      || /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+      || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host);
+  } catch (_) {
+    return false;
   }
 }
 
-async function pollIlinkLoginSession(session) {
-  session.loginPollRunning = true;
-  try {
-    while (ilinkSetupSessions.get(session.id) === session && session.phase === "login") {
-      if (Date.now() - session.startedAt > ILINK_SETUP_SESSION_TTL_MS) {
-        session.phase = "expired";
-        session.status = "expired";
-        return;
-      }
-      const status = await ilinkGetQRCodeStatus(session.apiBaseUrl, session.qrcode);
-      session.status = status.status || session.status || "waiting";
-      if (status.expired) {
-        session.phase = "expired";
-        session.status = status.status || "expired";
-        return;
-      }
-      if (status.confirmed) {
-        if (!status.botToken) throw new Error("iLink login confirmed but bot_token was missing");
-        session.credentials = {
-          botToken: status.botToken,
-          accountId: status.accountId,
-          baseUrl: status.baseUrl || session.apiBaseUrl,
-          ilinkUserId: status.ilinkUserId,
-        };
-        session.phase = "binding";
-        session.status = "waiting_for_bind_message";
-        session.bindingStartedAt = Date.now();
-        pollIlinkBindSession(session);
-        return;
-      }
-      await sleep(1200);
-    }
-  } catch (err) {
-    session.phase = "error";
-    session.status = "error";
-    session.error = err.message || String(err);
-  } finally {
-    session.loginPollRunning = false;
-  }
-}
-
-async function createIlinkSetupSession(req) {
-  pruneIlinkSetupSessions();
-  const id = crypto.randomBytes(12).toString("base64url");
-  const bindCode = String(crypto.randomInt(100000, 1000000));
-  const apiBaseUrl = ILINK_API_BASE_URL || ILINK_DEFAULT_API_BASE_URL;
-  const qr = await ilinkGetBotQRCode(apiBaseUrl);
-  const qrValue = qr.qrUrl || qr.qrcode;
-  if (!qr.qrcode && !qrValue) throw new Error("iLink did not return a QR code");
-  const qrSvg = await QRCode.toString(qrValue, {
-    type: "svg",
-    errorCorrectionLevel: "M",
-    margin: 2,
-    width: 300,
-    color: {
-      dark: "#111315",
-      light: "#ffffff",
-    },
-  });
-  const session = {
-    id,
-    bindCode,
-    apiBaseUrl,
-    qrcode: qr.qrcode || qrValue,
-    qrUrl: qrValue,
-    qrSvg,
-    phase: "login",
-    status: "waiting_for_scan",
-    error: "",
-    startedAt: Date.now(),
-    requestBaseUrl: connectBaseUrl(req),
-  };
-  ilinkSetupSessions.set(id, session);
-  pollIlinkLoginSession(session);
-  return session;
-}
-
-async function handleIlinkSetupApi(req, res, url) {
-  if (!isLocalRequest(req)) {
-    sendJson(res, 403, { error: "iLink setup is only available from this computer." });
-    return;
-  }
-  if (url.pathname === "/api/notify/ilink/setup/start" && req.method === "POST") {
-    try {
-      const session = await createIlinkSetupSession(req);
-      sendJson(res, 200, publicIlinkSetupSession(session));
-    } catch (err) {
-      sendJson(res, 502, { error: err.message || String(err) });
-    }
-    return;
-  }
-  if (url.pathname === "/api/notify/ilink/setup/status" && req.method === "GET") {
-    pruneIlinkSetupSessions();
-    const session = ilinkSetupSessions.get(String(url.searchParams.get("id") || ""));
-    if (!session) {
-      sendJson(res, 404, { error: "iLink setup session not found or expired" });
-      return;
-    }
-    sendJson(res, 200, publicIlinkSetupSession(session));
-    return;
-  }
-  sendJson(res, 404, { error: "Not found" });
-}
-
-function pushThreadId(params) {
+function notifyThreadIdFromParams(params) {
   return String((params && params.threadId)
     || (params && params.conversationId)
     || (params && params.thread_id)
@@ -3193,14 +2938,14 @@ function pushThreadId(params) {
     || "");
 }
 
-function pushThreadSummaryTitle(threadId) {
+function notifyThreadSummaryTitle(threadId) {
   const id = String(threadId || "");
   if (!id) return "";
   const summary = readStateDbThread(id) || readStartedThread(id);
   return compactOneLine(summary && (summary.name || summary.preview));
 }
 
-function pushThreadTitleFromParams(params) {
+function notifyThreadTitleFromParams(params) {
   const candidates = [
     params && params.threadTitle,
     params && params.threadName,
@@ -3217,17 +2962,125 @@ function pushThreadTitleFromParams(params) {
   return "";
 }
 
-function pushThreadTitle(params, threadId = "") {
-  const id = String(threadId || pushThreadId(params) || "");
-  return pushThreadSummaryTitle(id)
-    || pushThreadTitleFromParams(params)
+function notifyThreadTitle(params, threadId = "") {
+  const id = String(threadId || notifyThreadIdFromParams(params) || "");
+  return notifyThreadSummaryTitle(id)
+    || notifyThreadTitleFromParams(params)
     || compactOneLine(shortIdentifier(id) || "Codex Mobile Web");
 }
 
-function pushTurnMeta(params, existing = null) {
-  const turnId = pushTurnId(params);
+function notificationContentPartText(part) {
+  if (part == null) return "";
+  if (typeof part === "string") return part;
+  if (typeof part !== "object") return String(part);
+  if (typeof part.text === "string") return part.text;
+  if (typeof part.output_text === "string") return part.output_text;
+  if (typeof part.input_text === "string") return part.input_text;
+  return "";
+}
+
+function notificationMessageContentText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map(notificationContentPartText).filter(Boolean).join("\n");
+}
+
+function assistantTextFromTurnItem(item) {
+  if (!item || typeof item !== "object") return "";
+  if (item.type !== "agentMessage" && item.role !== "assistant") return "";
+  return notificationMessageContentText(item.content) || String(item.text || "");
+}
+
+function latestAssistantTextFromTurn(turn) {
+  const items = Array.isArray(turn && turn.items) ? turn.items : [];
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const text = assistantTextFromTurnItem(items[index]);
+    if (notificationPreviewText(text)) return text;
+  }
+  return "";
+}
+
+function latestAssistantTextFromThread(thread, turnId = "") {
+  const turns = Array.isArray(thread && thread.turns) ? thread.turns : [];
+  if (!turns.length) return "";
+  const wantedTurnId = String(turnId || "");
+  if (wantedTurnId) {
+    const turn = turns.find((entry) => String(entry && (entry.id || entry.turnId || "")) === wantedTurnId);
+    const text = latestAssistantTextFromTurn(turn);
+    if (notificationPreviewText(text)) return text;
+  }
+  for (let index = turns.length - 1; index >= 0; index -= 1) {
+    const text = latestAssistantTextFromTurn(turns[index]);
+    if (notificationPreviewText(text)) return text;
+  }
+  return "";
+}
+
+function assistantTextFromRolloutEntry(entry) {
+  const payload = entry && entry.payload;
+  if (!payload || typeof payload !== "object") return null;
+  if (entry.type === "response_item" && payload.type === "message" && payload.role === "assistant") {
+    return {
+      text: notificationMessageContentText(payload.content),
+      phase: String(payload.phase || ""),
+    };
+  }
+  if (entry.type === "event_msg" && payload.type === "agent_message") {
+    return {
+      text: String(payload.message || ""),
+      phase: String(payload.phase || ""),
+    };
+  }
+  return null;
+}
+
+function latestAssistantTextFromRollout(file) {
+  if (!file || typeof file !== "string" || !fs.existsSync(file)) return "";
+  try {
+    const stat = fs.statSync(file);
+    const maxBytes = 2 * 1024 * 1024;
+    const start = Math.max(0, stat.size - maxBytes);
+    const fd = fs.openSync(file, "r");
+    try {
+      const buffer = Buffer.alloc(stat.size - start);
+      fs.readSync(fd, buffer, 0, buffer.length, start);
+      const lines = buffer.toString("utf8").split(/\r?\n/).filter(Boolean);
+      let fallback = "";
+      for (let index = lines.length - 1; index >= 0; index -= 1) {
+        const candidate = assistantTextFromRolloutEntry(parseJsonLine(lines[index]));
+        if (!candidate || !notificationPreviewText(candidate.text)) continue;
+        if (candidate.phase !== "commentary") return candidate.text;
+        fallback = fallback || candidate.text;
+      }
+      return fallback;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (_) {
+    return "";
+  }
+}
+
+function rolloutPathForNotification(params, threadId) {
+  const paramThread = params && params.thread;
+  const direct = rolloutPathForThread(paramThread);
+  if (direct) return direct;
+  const summary = readStateDbThread(threadId) || readStartedThread(threadId);
+  return rolloutPathForThread(summary);
+}
+
+function latestAssistantReplyPreview(params, meta = {}) {
+  const turnId = String((meta && meta.turnId) || notifyTurnId(params) || "");
+  const fromThread = latestAssistantTextFromThread(params && params.thread, turnId);
+  const fromTurn = latestAssistantTextFromTurn(params && params.turn);
+  const fromRollout = latestAssistantTextFromRollout(rolloutPathForNotification(params, (meta && meta.threadId) || notifyThreadIdFromParams(params)));
+  return notificationPreviewText(fromThread || fromTurn || fromRollout || "", 220);
+}
+
+function notifyTurnMeta(params, existing = null) {
+  const turnId = notifyTurnId(params);
   const existingThreadId = String((existing && existing.threadId) || "");
-  const paramsThreadId = pushThreadId(params);
+  const paramsThreadId = notifyThreadIdFromParams(params);
   const threadId = existingThreadId || paramsThreadId;
   const existingTitle = existingThreadId && existingThreadId === threadId
     ? String((existing && existing.threadTitle) || "")
@@ -3235,102 +3088,169 @@ function pushTurnMeta(params, existing = null) {
   return {
     turnId,
     threadId,
-    threadTitle: existingTitle || pushThreadTitle(params, threadId),
+    threadTitle: existingTitle || notifyThreadTitle(params, threadId),
     observedAt: (existing && existing.observedAt) || Date.now(),
     startedAt: (existing && existing.startedAt) || turnTimestampMs(params, "startedAt") || turnTimestampMs(params, "createdAt") || 0,
     completedAt: turnTimestampMs(params, "completedAt") || turnTimestampMs(params, "updatedAt") || 0,
   };
 }
 
-function webPushFailureDetails(err) {
-  const statusCode = Number(err && err.statusCode) || null;
-  const body = String((err && err.body) || "").trim();
-  let reason = "";
-  if (body) {
-    try {
-      const parsed = JSON.parse(body);
-      reason = String(parsed.reason || parsed.error || parsed.message || "").trim();
-    } catch (_) {
-      reason = body.slice(0, 160);
-    }
-  }
-  return {
-    statusCode,
-    reason: reason || String((err && err.message) || err || "Web Push send failed"),
-  };
+function rememberNotifyObservedTurn(params) {
+  const meta = notifyTurnMeta(params);
+  if (meta.turnId) notifyObservedTurns.set(meta.turnId, meta);
+  if (meta.threadId) notifyObservedThreads.set(meta.threadId, meta);
+  return meta;
 }
 
-async function sendWebPushToAll(payload) {
-  loadPushVapidKeys();
-  const subscriptions = loadPushSubscriptions();
-  if (!subscriptions.length) return { sent: 0, failed: 0, removed: 0 };
-  let sent = 0;
-  let failed = 0;
-  let lastError = null;
-  const dead = new Set();
-  await Promise.all(subscriptions.map(async (subscription) => {
-    try {
-      await webPush.sendNotification(subscription, JSON.stringify(payload), {
-        TTL: PUSH_TTL_SECONDS,
-        urgency: "normal",
-      });
-      sent += 1;
-    } catch (err) {
-      failed += 1;
-      lastError = webPushFailureDetails(err);
-      const statusCode = Number(err && err.statusCode);
-      if (statusCode === 404 || statusCode === 410) dead.add(subscription.endpoint);
-      else console.error(`[web push] send failed: ${lastError.statusCode || ""} ${lastError.reason}`);
-    }
-  }));
-  if (dead.size) {
-    const kept = subscriptions.filter((subscription) => !dead.has(subscription.endpoint));
-    savePushSubscriptions(kept);
-  }
-  return Object.assign({ sent, failed, removed: dead.size }, lastError ? { lastError } : {});
+function rememberTurnStartFromResult(threadId, result, thread = null, overrides = {}) {
+  const id = String((overrides && overrides.turnId) || turnIdFromResult(result) || "");
+  const resolvedThreadId = String(threadId || notifyThreadIdFromParams(result) || "");
+  if (!id && !resolvedThreadId) return null;
+  return rememberNotifyObservedTurn({
+    threadId: resolvedThreadId,
+    thread,
+    threadTitle: (thread && (thread.name || thread.preview || thread.title)) || "",
+    turn: {
+      id,
+      startedAt: Date.now(),
+    },
+  });
 }
 
-function maybeSendTurnCompletedPush(method, params) {
-  if (method === "turn/started") {
-    const id = pushTurnId(params);
-    if (isOldPushTurnEvent(params, ["startedAt", "createdAt"])) return;
-    prunePushObservedTurns();
-    if (id) pushObservedTurns.set(id, pushTurnMeta(params));
-    return;
-  }
-  if (method !== "turn/completed") return;
-  const turnId = pushTurnId(params);
-  if (!turnId) return;
-  if (isOldPushTurnEvent(params, ["completedAt", "updatedAt"])) return;
-  const observed = pushObservedTurns.get(turnId) || null;
-  const meta = pushTurnMeta(params, observed);
-  pushObservedTurns.delete(turnId);
-  prunePushObservedTurns();
-  prunePushSentTurns();
-  const key = `${meta.threadId || ""}:${turnId}`;
-  if (pushSentTurns.has(key)) return;
-  pushSentTurns.set(key, Date.now());
-  const completedAt = meta.completedAt || Date.now();
-  const threadTitle = meta.threadTitle || pushThreadTitle(params, meta.threadId);
-  const threadMark = shortIdentifier(meta.threadId || turnId);
+function sendTurnCompletedNotifications(meta, params = {}) {
+  if (!meta) return false;
+  const turnId = String(meta.turnId || notifyTurnId(params) || "");
+  if (!turnId) return false;
+  const threadId = String(meta.threadId || notifyThreadIdFromParams(params) || "");
+  pruneNotifyObservedTurns();
+  pruneNotifySentTurns();
+  const key = `${threadId || ""}:${turnId}`;
+  if (notifySentTurns.has(key)) return false;
+  notifySentTurns.set(key, Date.now());
+  if (turnId) notifyObservedTurns.delete(turnId);
+  if (threadId) notifyObservedThreads.delete(threadId);
+  const completedAt = Number(meta.completedAt || turnTimestampMs(params, "completedAt") || Date.now());
+  const threadTitle = meta.threadTitle || notifyThreadTitle(params, threadId);
+  const threadMark = shortIdentifier(threadId || turnId);
+  const replyPreview = latestAssistantReplyPreview(params, meta);
   const payload = {
     title: threadTitle || threadMark || "Codex Mobile Web",
-    body: `This turn completed - ${pushTimestamp(completedAt)}`,
-    tag: `codex-turn-${meta.threadId || turnId}`,
+    body: replyPreview || `This turn completed - ${notificationTimestamp(completedAt)}`,
+    tag: `codex-turn-${threadId || turnId}`,
     data: {
-      url: notificationUrlForThread(meta.threadId),
-      threadId: meta.threadId || "",
+      url: notificationUrlForThread(threadId),
+      threadId,
       turnId,
       threadTitle,
       completedAt,
+      replyPreview,
     },
   };
-  sendWebPushToAll(payload).catch((err) => {
-    console.error(`[web push] turn completed notification failed: ${err.message || String(err)}`);
+  sendNotifyPayload(payload, meta)
+    .then((result) => {
+      if (result && result.sent) {
+        console.log(`[notify] turn completed sent type=${result.type || "unknown"} sent=${result.sent} thread=${shortIdentifier(threadId)} turn=${shortIdentifier(turnId)}`);
+      }
+    })
+    .catch((err) => {
+      console.error(`[notify] turn completed notification failed: ${err.message || String(err)}`);
+    });
+  return true;
+}
+
+function maybeSendTurnCompletedNotification(method, params) {
+  if (method === "turn/started") {
+    if (isOldNotifyTurnEvent(params, ["startedAt", "createdAt"])) return;
+    pruneNotifyObservedTurns();
+    rememberNotifyObservedTurn(params);
+    return;
+  }
+  if (method !== "turn/completed") return;
+  const turnId = notifyTurnId(params);
+  if (!turnId) return;
+  if (isOldNotifyTurnEvent(params, ["completedAt", "updatedAt"])) return;
+  const observed = notifyObservedTurns.get(turnId) || null;
+  const meta = notifyTurnMeta(params, observed);
+  sendTurnCompletedNotifications(meta, params);
+}
+
+function latestTurnFromThread(thread) {
+  const turns = Array.isArray(thread && thread.turns) ? thread.turns : [];
+  return turns.length ? turns[turns.length - 1] : null;
+}
+
+function snapshotTurnCompletedAt(turn, thread) {
+  return timestampToMs(turn && (turn.completedAtMs || turn.completedAt || turn.completed_at_ms || turn.completed_at || turn.updatedAt || turn.updated_at))
+    || timestampToMs(thread && (thread.updatedAt || thread.updated_at));
+}
+
+function isSnapshotCompletedTurn(turn, thread) {
+  return Boolean((turn && (isCompletedStatus(turn.status)
+    || turn.completedAt
+    || turn.completedAtMs
+    || turn.completed_at
+    || turn.completed_at_ms
+    || turn.durationMs))
+    || (!turn && thread && isCompletedStatus(thread.status)));
+}
+
+function maybeSendObservedThreadSnapshotCompletion(thread, source = "snapshot") {
+  const threadId = String((thread && (thread.id || thread.threadId || thread.conversationId)) || "");
+  if (!threadId) return false;
+  const latest = latestTurnFromThread(thread);
+  const observedByTurn = latest && latest.id ? notifyObservedTurns.get(String(latest.id)) : null;
+  const observedByThread = notifyObservedThreads.get(threadId) || null;
+  const observed = observedByTurn || observedByThread;
+  if (!observed || !isSnapshotCompletedTurn(latest, thread)) return false;
+  const completedAt = snapshotTurnCompletedAt(latest, thread) || Date.now();
+  const syntheticTurnId = String((latest && (latest.id || latest.turnId)) || observed.turnId || `snapshot-${completedAt}`);
+  const params = {
+    threadId,
+    thread,
+    threadTitle: thread && (thread.name || thread.preview || thread.title),
+    turn: Object.assign({}, latest || {}, {
+      id: syntheticTurnId,
+      completedAt,
+    }),
+  };
+  const meta = notifyTurnMeta(params, observed);
+  meta.threadId = meta.threadId || threadId;
+  meta.turnId = meta.turnId || syntheticTurnId;
+  meta.completedAt = meta.completedAt || completedAt;
+  const sent = sendTurnCompletedNotifications(meta, params);
+  if (sent) {
+    console.log(`[notify] turn completion inferred source=${source} thread=${shortIdentifier(threadId)} turn=${shortIdentifier(meta.turnId)}`);
+  }
+  return sent;
+}
+
+function maybeRememberRunningThreadSnapshot(thread) {
+  const threadId = String((thread && (thread.id || thread.threadId || thread.conversationId)) || "");
+  if (!threadId) return false;
+  const latest = latestTurnFromThread(thread);
+  const threadRunning = isRunningStatus(thread && thread.status);
+  if (latest) {
+    if (isSnapshotCompletedTurn(latest, thread)) return false;
+    if (!threadRunning && !isRunningStatus(latest.status)) return false;
+  } else if (!threadRunning) {
+    return false;
+  }
+  const turnId = String((latest && (latest.id || latest.turnId)) || `thread-${threadId}-${Date.now()}`);
+  rememberNotifyObservedTurn({
+    threadId,
+    thread,
+    threadTitle: thread && (thread.name || thread.preview || thread.title),
+    turn: Object.assign({}, latest || {}, {
+      id: turnId,
+      startedAt: timestampToMs(latest && (latest.startedAt || latest.started_at || latest.createdAt || latest.created_at)) || Date.now(),
+    }),
   });
-  sendNotifyWebhook(payload, meta).catch((err) => {
-    console.error(`[notify] turn completed webhook failed: ${err.message || String(err)}`);
-  });
+  return true;
+}
+
+function observeThreadSnapshotForNotifications(thread, source = "snapshot") {
+  if (maybeSendObservedThreadSnapshotCompletion(thread, source)) return;
+  maybeRememberRunningThreadSnapshot(thread);
 }
 
 function multipartBoundary(contentType) {
@@ -3653,6 +3573,26 @@ async function serveConnectPage(req, res) {
       light: "#ffffff",
     },
   });
+  const ntfyUrl = ntfySubscribeUrlForPhone(req);
+  const ntfyQrSvg = ntfyUrl ? await QRCode.toString(ntfyUrl, {
+    type: "svg",
+    errorCorrectionLevel: "M",
+    margin: 2,
+    width: 260,
+    color: {
+      dark: "#111315",
+      light: "#ffffff",
+    },
+  }) : "";
+  const ntfySection = ntfyUrl ? `
+    <section class="ntfy-panel">
+      <h2>订阅 ntfy 通知</h2>
+      <p>用手机 ntfy App 扫描这个二维码，订阅本机通知 topic。</p>
+      <div class="qr qr-small" aria-label="ntfy subscription QR code">${ntfyQrSvg}</div>
+      <a class="local-link" href="${escapeHtml(ntfyUrl)}">Open ntfy subscription</a>
+      <code>${escapeHtml(ntfyUrl)}</code>
+    </section>
+  ` : "";
   const body = `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -3661,16 +3601,21 @@ async function serveConnectPage(req, res) {
   <title>Codex Mobile Connect</title>
   <style>
     :root { color-scheme: light dark; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f6f4ef; color: #151719; }
-    main { width: min(460px, calc(100vw - 32px)); display: grid; gap: 18px; justify-items: center; text-align: center; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 28px 0; background: #f6f4ef; color: #151719; }
+    main { width: min(520px, calc(100vw - 32px)); display: grid; gap: 18px; justify-items: center; text-align: center; }
     h1 { margin: 0; font-size: 26px; line-height: 1.15; }
+    h2 { margin: 0; font-size: 20px; line-height: 1.2; }
     p { margin: 0; color: #555b60; line-height: 1.55; }
+    .ntfy-panel { width: 100%; display: grid; gap: 14px; justify-items: center; padding: 18px; box-sizing: border-box; border: 1px solid #d8d5cc; background: rgba(255,255,255,.62); }
     .qr { width: 320px; max-width: 82vw; aspect-ratio: 1; display: grid; place-items: center; background: white; border: 1px solid #d8d5cc; }
+    .qr-small { width: 260px; }
     .qr svg { width: 100%; height: 100%; display: block; }
+    .local-link { display: inline-flex; align-items: center; justify-content: center; min-height: 42px; padding: 0 16px; background: #151719; color: #fff; text-decoration: none; font-weight: 650; }
     code { max-width: 100%; overflow-wrap: anywhere; padding: 10px 12px; border: 1px solid #d8d5cc; background: rgba(255,255,255,.72); font-size: 13px; }
     .note { font-size: 13px; color: #76716a; }
     @media (prefers-color-scheme: dark) {
       body { background: #111315; color: #f5f2ea; }
+      .ntfy-panel { border-color: #34383b; background: rgba(255,255,255,.04); }
       p { color: #b9b4aa; }
       .qr, code { border-color: #34383b; background: #fff; color: #151719; }
       .note { color: #a19b90; }
@@ -3682,7 +3627,9 @@ async function serveConnectPage(req, res) {
     <h1>扫码连接 Codex Mobile</h1>
     <p>手机和电脑需要在同一网络，扫码后会自动带入访问密钥并刷新本地缓存。</p>
     <div class="qr" aria-label="Connection QR code">${qrSvg}</div>
+    <a class="local-link" href="${escapeHtml(url)}">Open on this computer</a>
     <code>${escapeHtml(displayUrl)}</code>
+    ${ntfySection}
     <p class="note">这个页面只允许本机打开；二维码里的密钥不会写入服务端日志。</p>
   </main>
 </body>
@@ -3770,135 +3717,6 @@ function serveConnectLoginPage(req, res) {
         setStatus("连接失败：" + (err && err.message ? err.message : String(err)), true);
       }
     }());
-  </script>
-</body>
-</html>`;
-  res.writeHead(200, {
-    "Content-Type": "text/html; charset=utf-8",
-    "Content-Length": Buffer.byteLength(body),
-    "Cache-Control": "no-store",
-  });
-  res.end(body);
-}
-
-function serveIlinkSetupPage(req, res) {
-  if (!isLocalRequest(req)) {
-    res.writeHead(403, {
-      "Content-Type": "text/plain; charset=utf-8",
-      "Cache-Control": "no-store",
-    });
-    res.end("iLink setup is only available from this computer.");
-    return;
-  }
-  const body = `<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>iLink Notify Setup</title>
-  <style>
-    :root { color-scheme: light dark; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-    body { margin: 0; min-height: 100vh; background: #f6f4ef; color: #151719; display: grid; place-items: center; }
-    main { width: min(720px, calc(100vw - 32px)); display: grid; gap: 18px; padding: 36px 0; }
-    h1 { margin: 0; font-size: 28px; line-height: 1.15; }
-    p { margin: 0; color: #555b60; line-height: 1.6; }
-    button { width: fit-content; border: 0; background: #151719; color: white; padding: 10px 14px; cursor: pointer; }
-    button:disabled { opacity: .55; cursor: default; }
-    .panel { display: grid; gap: 14px; border: 1px solid #d8d5cc; background: rgba(255,255,255,.65); padding: 18px; }
-    .qr { width: 300px; max-width: 82vw; aspect-ratio: 1; display: grid; place-items: center; background: white; border: 1px solid #d8d5cc; }
-    .qr svg { width: 100%; height: 100%; display: block; }
-    code { overflow-wrap: anywhere; padding: 8px 10px; border: 1px solid #d8d5cc; background: white; color: #151719; }
-    .muted { color: #76716a; font-size: 13px; }
-    .ok { color: #18794e; }
-    .error { color: #b42318; }
-    @media (prefers-color-scheme: dark) {
-      body { background: #111315; color: #f5f2ea; }
-      p { color: #b9b4aa; }
-      .panel { border-color: #34383b; background: #171a1d; }
-      .qr, code { border-color: #34383b; background: #fff; color: #151719; }
-      button { background: #f5f2ea; color: #151719; }
-      .muted { color: #a19b90; }
-    }
-  </style>
-</head>
-<body>
-  <main>
-    <h1>iLink personal WeChat notification setup</h1>
-    <p>Step 1: start a login QR code and scan it with the WeChat account that will act as the bot. Step 2: after login succeeds, send any message to the bot from the WeChat account that should receive Codex notifications.</p>
-    <button id="start" type="button">Start iLink setup</button>
-    <section class="panel">
-      <div id="status">Not started.</div>
-      <div id="qr" class="qr" hidden></div>
-      <p id="bindWrap" hidden>Send this message to the bot:</p>
-      <code id="bindCommand" hidden></code>
-      <p class="muted">Config is saved to <code>${escapeHtml(NOTIFY_CONFIG_FILE)}</code>. The QR/token values are not written to git.</p>
-    </section>
-  </main>
-  <script>
-    const startButton = document.getElementById("start");
-    const statusEl = document.getElementById("status");
-    const qrEl = document.getElementById("qr");
-    const bindWrap = document.getElementById("bindWrap");
-    const bindCommand = document.getElementById("bindCommand");
-    let setupId = "";
-    let timer = null;
-
-    function setStatus(text, kind) {
-      statusEl.textContent = text;
-      statusEl.className = kind || "";
-    }
-
-    async function startSetup() {
-      startButton.disabled = true;
-      setStatus("Requesting iLink QR code...");
-      try {
-        const res = await fetch("/api/notify/ilink/setup/start", { method: "POST" });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Setup failed");
-        setupId = data.id;
-        qrEl.innerHTML = data.qrSvg || "";
-        qrEl.hidden = false;
-        bindCommand.textContent = "/bind codex " + data.bindCode;
-        bindWrap.hidden = false;
-        bindCommand.hidden = false;
-        updateStatus(data);
-        pollStatus();
-      } catch (err) {
-        setStatus(err.message || String(err), "error");
-        startButton.disabled = false;
-      }
-    }
-
-    function updateStatus(data) {
-      if (data.phase === "login") setStatus("Waiting for WeChat QR scan...");
-      else if (data.phase === "binding") setStatus("Login succeeded. Send any message to the bot in WeChat. The bind command below is optional.");
-      else if (data.phase === "bound") setStatus("Bound. Codex completion notifications will be sent to personal WeChat.", "ok");
-      else if (data.phase === "expired") setStatus("Setup expired. Start again.", "error");
-      else if (data.phase === "error") setStatus(data.error || "Setup failed", "error");
-      else setStatus(data.status || data.phase || "Working...");
-    }
-
-    async function pollStatus() {
-      if (!setupId) return;
-      clearTimeout(timer);
-      try {
-        const res = await fetch("/api/notify/ilink/setup/status?id=" + encodeURIComponent(setupId));
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Status failed");
-        updateStatus(data);
-        if (data.phase === "bound" || data.phase === "expired" || data.phase === "error") {
-          startButton.disabled = false;
-          return;
-        }
-      } catch (err) {
-        setStatus(err.message || String(err), "error");
-        startButton.disabled = false;
-        return;
-      }
-      timer = setTimeout(pollStatus, 1600);
-    }
-
-    startButton.addEventListener("click", startSetup);
   </script>
 </body>
 </html>`;
@@ -4291,7 +4109,7 @@ class CodexAppServerClient {
       if (msg.method === "serverRequest/resolved" && msg.params && msg.params.requestId != null) {
         this.markServerRequestResolved(msg.params.requestId, "resolved");
       }
-      maybeSendTurnCompletedPush(msg.method, msg.params || null);
+      maybeSendTurnCompletedNotification(msg.method, msg.params || null);
       broadcast({ type: "notification", method: msg.method, params: msg.params || null });
     }
   }
@@ -5898,7 +5716,6 @@ async function handleApi(req, res) {
       defaultReasoningEffort: CODEX_CONFIG_DEFAULTS.reasoningEffort,
       rateLimits: latestRateLimits,
       rateLimitsByModel: rateLimitsByModelObject(),
-      push: pushSubscriptionPublicStatus(),
       notify: notifyPublicStatus(),
       update: {
         enabled: !APP_UPDATE_DISABLED,
@@ -5921,8 +5738,8 @@ async function handleApi(req, res) {
     res.end();
     return;
   }
-  if (url.pathname.startsWith("/api/notify/ilink/setup/")) {
-    await handleIlinkSetupApi(req, res, url);
+  if (url.pathname === "/api/notify/deliveries" && req.method === "GET" && isLocalRequest(req)) {
+    sendJson(res, 200, notifyDeliveriesPayload(url.searchParams.get("limit") || 80));
     return;
   }
   if (!isAuthorized(req)) {
@@ -5959,57 +5776,19 @@ async function handleApi(req, res) {
     }
     return;
   }
-  if (url.pathname === "/api/push/vapid-public-key" && req.method === "GET") {
-    const keys = loadPushVapidKeys();
-    sendJson(res, 200, { publicKey: keys.publicKey, subject: keys.subject || PUSH_SUBJECT });
-    return;
-  }
-  if (url.pathname === "/api/push/subscribe" && req.method === "POST") {
-    const body = await readBody(req);
-    const subscription = normalizePushSubscription(body);
-    const subscriptions = loadPushSubscriptions();
-    const next = subscriptions.filter((entry) => entry.endpoint !== subscription.endpoint);
-    next.push(Object.assign({}, subscription, {
-      createdAt: subscriptions.some((entry) => entry.endpoint === subscription.endpoint)
-        ? subscriptions.find((entry) => entry.endpoint === subscription.endpoint).createdAt || new Date().toISOString()
-        : new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      userAgent: String(req.headers["user-agent"] || ""),
-    }));
-    savePushSubscriptions(next);
-    sendJson(res, 200, { ok: true, subscriptionCount: next.length });
-    return;
-  }
-  if (url.pathname === "/api/push/unsubscribe" && req.method === "POST") {
-    const body = await readBody(req);
-    const endpoint = String(body.endpoint || (body.subscription && body.subscription.endpoint) || "");
-    if (!endpoint) {
-      sendJson(res, 400, { error: "Push subscription endpoint is required" });
-      return;
-    }
-    const next = loadPushSubscriptions().filter((entry) => entry.endpoint !== endpoint);
-    savePushSubscriptions(next);
-    sendJson(res, 200, { ok: true, subscriptionCount: next.length });
-    return;
-  }
-  if (url.pathname === "/api/push/test" && req.method === "POST") {
-    const result = await sendWebPushToAll({
-      title: "Codex Mobile Web",
-      body: "Test notification",
-      data: { url: "/" },
-    });
-    sendJson(res, 200, Object.assign({ ok: true }, result));
-    return;
-  }
   if (url.pathname === "/api/notify/status" && req.method === "GET") {
     sendJson(res, 200, notifyPublicStatus());
     return;
   }
+  if (url.pathname === "/api/notify/deliveries" && req.method === "GET") {
+    sendJson(res, 200, notifyDeliveriesPayload(url.searchParams.get("limit") || 80));
+    return;
+  }
   if (url.pathname === "/api/notify/test" && req.method === "POST") {
     try {
-      const result = await sendNotifyWebhook({
+      const result = await sendNotifyPayload({
         title: "Codex Mobile Web",
-        body: `Test notification - ${pushTimestamp(Date.now())}`,
+        body: `Test notification - ${notificationTimestamp(Date.now())}`,
         data: {
           completedAt: Date.now(),
           url: "/",
@@ -6155,11 +5934,12 @@ async function handleApi(req, res) {
             turns: [],
           },
         ));
+        rememberTurnStartFromResult(threadId, turnResult, thread);
         return {
           ok: true,
           threadId,
           thread,
-          turnId: (turnResult && (turnResult.turnId || turnResult.id || turnResult.turn && turnResult.turn.id)) || "",
+          turnId: turnIdFromResult(turnResult),
           result: turnResult,
           startResult,
         };
@@ -6206,6 +5986,9 @@ async function handleApi(req, res) {
       const result = filterVisibleThreads(await codex.request("thread/list", params, { timeoutMs: READ_RPC_TIMEOUT_MS }), globalState);
       if (Array.isArray(result.data)) result.data = result.data.slice(0, limit);
       if (Array.isArray(result.threads)) result.threads = result.threads.slice(0, limit);
+      for (const thread of (Array.isArray(result.data) ? result.data : Array.isArray(result.threads) ? result.threads : [])) {
+        observeThreadSnapshotForNotifications(thread, "thread-list");
+      }
       sendJson(res, 200, result);
     } catch (err) {
       const fallback = [
@@ -6213,6 +5996,7 @@ async function handleApi(req, res) {
         ...readSessionIndexFallback(limit, { cwd, searchTerm, globalState }),
       ].slice(0, limit);
       if (fallback.length) {
+        for (const thread of fallback) observeThreadSnapshotForNotifications(thread, "thread-list-fallback");
         sendJson(res, 200, {
           data: fallback,
           mobileFallback: true,
@@ -6335,6 +6119,7 @@ async function handleApi(req, res) {
           sendJson(res, 404, { error: "Thread is archived, deleted, or outside visible workspaces" });
           return;
         }
+        observeThreadSnapshotForNotifications(result.thread, "thread-read-large-rollout");
         sendJson(res, 200, result);
         threadLog("complete", { status: 200, mode: "large-rollout-turns-list" });
       } catch (turnsErr) {
@@ -6383,6 +6168,7 @@ async function handleApi(req, res) {
         returnedTurns: result.thread && Array.isArray(result.thread.turns) ? result.thread.turns.length : null,
         omittedTurns: result.thread && result.thread.mobileOmittedTurnCount ? result.thread.mobileOmittedTurnCount : 0,
       });
+      observeThreadSnapshotForNotifications(result.thread, "thread-read");
       sendJson(res, 200, result);
       threadLog("complete", { status: 200, mode: "thread-read" });
     } catch (readErr) {
@@ -6419,6 +6205,7 @@ async function handleApi(req, res) {
           returnedTurns: result.thread && Array.isArray(result.thread.turns) ? result.thread.turns.length : null,
           mode: result.thread && result.thread.mobileReadMode ? result.thread.mobileReadMode : "turns-list",
         });
+        observeThreadSnapshotForNotifications(result.thread, "thread-read-turns-list");
         sendJson(res, 200, result);
         threadLog("complete", { status: 200, mode: "turns-list" });
       } catch (turnsErr) {
@@ -6456,12 +6243,14 @@ async function handleApi(req, res) {
   if (threadTurns && req.method === "GET") {
     const threadId = decodeURIComponent(threadTurns[1]);
     const cursor = url.searchParams.get("cursor") || null;
-    sendJson(res, 200, compactTurnsListResult(await codex.request("thread/turns/list", {
+    const turnsResult = compactTurnsListResult(await codex.request("thread/turns/list", {
       threadId,
       cursor,
       limit: Math.max(1, Math.min(100, Number(url.searchParams.get("limit") || String(MAX_THREAD_TURNS)))),
       sortDirection: url.searchParams.get("sortDirection") || "asc",
-    }, { timeoutMs: READ_RPC_TIMEOUT_MS, retry: false, resetOnTimeout: false })));
+    }, { timeoutMs: READ_RPC_TIMEOUT_MS, retry: false, resetOnTimeout: false }));
+    observeThreadSnapshotForNotifications(threadFromTurnsList(threadId, readStateDbThread(threadId), turnsResult), "thread-turns-list");
+    sendJson(res, 200, turnsResult);
     return;
   }
   const resume = url.pathname.match(/^\/api\/threads\/([^/]+)\/resume$/);
@@ -6552,10 +6341,13 @@ async function handleApi(req, res) {
         if (requestedEffort) params.effort = requestedEffort;
         return await codex.request("turn/start", params, { timeoutMs: MUTATION_RPC_TIMEOUT_MS, retry: false });
       });
+      rememberTurnStartFromResult(threadId, result, readStateDbThread(threadId) || readStartedThread(threadId), {
+        turnId: body.activeTurnId || "",
+      });
       logMessageSubmit("done", {
         threadId,
         clientSubmissionId: body.clientSubmissionId,
-        resultTurnId: result && (result.turnId || result.id || result.turn && result.turn.id || ""),
+        resultTurnId: turnIdFromResult(result),
       });
     } catch (err) {
       logMessageSubmit("failed", {
@@ -6623,10 +6415,6 @@ async function handleRequest(req, res) {
     }
     if (url.pathname === "/cert/ca.cer") {
       serveCaCertificate(res);
-      return;
-    }
-    if (url.pathname === "/notify/setup/ilink") {
-      serveIlinkSetupPage(req, res);
       return;
     }
     if (url.pathname === "/connect") {

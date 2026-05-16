@@ -715,33 +715,6 @@ html.visual-recovering body::before {
   line-height: 1.3;
 }
 
-.push-button {
-  min-height: 36px;
-  width: 100%;
-  padding: 8px 10px;
-  color: var(--text);
-  background: var(--control-bg);
-  border: 1px solid var(--line-soft);
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 650;
-  text-align: center;
-}
-
-.push-button.ready {
-  color: var(--accent-strong);
-  border-color: rgba(122, 199, 167, 0.52);
-}
-
-.push-button.error {
-  color: var(--danger);
-  border-color: rgba(241, 135, 125, 0.48);
-}
-
-.push-button:disabled {
-  opacity: 0.55;
-}
-
 .completion-toast {
   position: fixed;
   top: calc(12px + env(safe-area-inset-top, 0px));

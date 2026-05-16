@@ -22,24 +22,25 @@ test("mobile viewport and early guards disable page zoom", () => {
 });
 
 test("public app shell cache advances after frontend visibility changes", () => {
-  assert.match(swJs, /codex-mobile-shell-v46/);
+  assert.match(swJs, /codex-mobile-shell-v50/);
   assert.match(swJs, /"\/api-client\.js"/);
   assert.match(swJs, /"\/runtime-settings\.js"/);
   assert.match(swJs, /"\/draft-store\.js"/);
   assert.match(swJs, /"\/markdown-renderer\.js"/);
   assert.match(appJs, /navigator\.serviceWorker\.register\("\/sw\.js"\)/);
-  assert.match(appJs, /state\.serviceWorkerRegistration\.update\(\)\.catch/);
+  assert.match(appJs, /registration\.update\(\)\.catch/);
 });
 
-test("push notification control stays hidden when the browser cannot enable it", () => {
-  assert.doesNotMatch(appJs, /HTTPS required/);
-  assert.doesNotMatch(appJs, /Notifications unavailable/);
-  assert.doesNotMatch(appJs, /Notifications unsupported/);
-  assert.match(appJs, /const hideButton = \(\) => \{/);
-  assert.match(appJs, /if \(!window\.isSecureContext\) \{[\s\S]*hideButton\(\);[\s\S]*return;[\s\S]*\}/);
+test("browser web push controls and handlers are removed", () => {
+  assert.doesNotMatch(indexHtml, /pushNotifications/);
+  assert.doesNotMatch(appJs, /PushManager/);
+  assert.doesNotMatch(appJs, /Notification\.requestPermission/);
+  assert.doesNotMatch(appJs, /\/api\/push\//);
+  assert.doesNotMatch(swJs, /addEventListener\("push"/);
+  assert.doesNotMatch(swJs, /addEventListener\("notificationclick"/);
 });
 
-test("turn completion can surface an in-page toast without push support", () => {
+test("turn completion can surface an in-page toast without browser push support", () => {
   assert.match(indexHtml, /id="completionToast"/);
   assert.match(stylesCss, /\.completion-toast\.visible/);
   assert.match(appJs, /function showCompletionToast\(threadId, threadName\)/);

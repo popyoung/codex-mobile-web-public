@@ -6,6 +6,8 @@ param(
     [string]$NodeExe = "",
     [switch]$ForceRestartMux,
     [switch]$NoMuxKeepAlive,
+    [switch]$SkipNtfy,
+    [string]$StreamIdleTimeoutMs = "",
     [switch]$PrintOnly
 )
 
@@ -105,6 +107,121 @@ function Resolve-NodeExe {
     }
 }
 
+function Resolve-StreamIdleTimeoutMs {
+    param([string]$RequestedValue)
+
+    $value = $RequestedValue
+    if ([string]::IsNullOrWhiteSpace($value)) {
+        $value = $env:CODEX_MUX_STREAM_IDLE_TIMEOUT_MS
+    }
+    if ([string]::IsNullOrWhiteSpace($value)) {
+        $value = "900000"
+    }
+    $value = $value.Trim()
+    if ($value -match "^(?i:false|no|off)$") {
+        return "0"
+    }
+    if ($value -notmatch "^\d+$") {
+        throw "Stream idle timeout must be a non-negative integer in milliseconds: $value"
+    }
+    return $value
+}
+
+function Test-LocalNtfyNotificationConfig {
+    param([string]$RuntimeRoot)
+
+    $configFile = $env:CODEX_MOBILE_NOTIFY_CONFIG_FILE
+    if ([string]::IsNullOrWhiteSpace($configFile)) {
+        $configFile = Join-Path $RuntimeRoot "notify.json"
+    }
+    if (-not (Test-Path -LiteralPath $configFile)) {
+        return $false
+    }
+
+    try {
+        $config = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
+    } catch {
+        Write-Warning "Failed to read notification config: $($_.Exception.Message)"
+        return $false
+    }
+
+    $type = [string]$config.type
+    if ($type -and $type.Trim().ToLowerInvariant() -ne "ntfy") {
+        return $false
+    }
+
+    $directUrl = $env:CODEX_MOBILE_NTFY_URL
+    if ([string]::IsNullOrWhiteSpace($directUrl)) {
+        $directUrl = [string]$config.ntfyUrl
+    }
+    if ([string]::IsNullOrWhiteSpace($directUrl)) {
+        $directUrl = [string]$config.ntfyTopicUrl
+    }
+
+    $serverUrl = $env:CODEX_MOBILE_NTFY_SERVER
+    if ([string]::IsNullOrWhiteSpace($serverUrl)) {
+        $serverUrl = [string]$config.ntfyServer
+    }
+    if ([string]::IsNullOrWhiteSpace($serverUrl)) {
+        $serverUrl = [string]$config.ntfyBaseUrl
+    }
+
+    $urlText = $directUrl
+    if ([string]::IsNullOrWhiteSpace($urlText)) {
+        $urlText = $serverUrl
+    }
+    if ([string]::IsNullOrWhiteSpace($urlText)) {
+        return $false
+    }
+
+    try {
+        $uri = [System.Uri]$urlText
+    } catch {
+        Write-Warning "Invalid ntfy URL in notification config."
+        return $false
+    }
+
+    $localHosts = @(
+        "127.0.0.1",
+        "localhost",
+        "::1",
+        $env:COMPUTERNAME,
+        "$($env:COMPUTERNAME).local"
+    ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.ToLowerInvariant() }
+
+    $hostName = $uri.Host.ToLowerInvariant()
+    if ($localHosts -contains $hostName) {
+        return $true
+    }
+
+    return $uri.Port -eq 2586 -and ($hostName -like "*.local" -or $hostName -like "*.et.net" -or $hostName -like "*.codex")
+}
+
+function Start-LocalNtfyIfConfigured {
+    param([string]$RuntimeRoot)
+
+    if ($SkipNtfy) {
+        Write-Host "Skipping local ntfy startup because -SkipNtfy was passed."
+        return
+    }
+    if (-not (Test-LocalNtfyNotificationConfig -RuntimeRoot $RuntimeRoot)) {
+        return
+    }
+
+    $ntfyStartScript = Join-Path $RuntimeRoot "ntfy\start-ntfy-server.ps1"
+    if (-not (Test-Path -LiteralPath $ntfyStartScript)) {
+        Write-Warning "Local ntfy notification config is enabled, but startup script was not found: $ntfyStartScript"
+        return
+    }
+
+    try {
+        Write-Host "Ensuring local ntfy notification service is running."
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ntfyStartScript
+    } catch {
+        Write-Warning "Failed to start local ntfy notification service: $($_.Exception.Message)"
+    }
+}
+
 if ([string]::IsNullOrWhiteSpace($MuxScript)) {
     $MuxScript = Join-Path $scriptRoot "codex-app-server-mux.js"
 }
@@ -143,6 +260,7 @@ if (($RealCodexExe -match '[\\/]') -and -not (Test-Path -LiteralPath $RealCodexE
 }
 
 $resolvedNode = Resolve-NodeExe -RequestedNodeExe $NodeExe
+$resolvedStreamIdleTimeoutMs = Resolve-StreamIdleTimeoutMs -RequestedValue $StreamIdleTimeoutMs
 
 $muxRuntimeDir = Join-Path $runtimeRoot "app-server-mux"
 $endpointFile = Join-Path $muxRuntimeDir "endpoint.json"
@@ -186,6 +304,7 @@ $env:CODEX_MUX_CODEX_EXE = $RealCodexExe
 $env:CODEX_MUX_RUNTIME_DIR = $muxRuntimeDir
 $env:CODEX_MUX_ENDPOINT_FILE = $endpointFile
 $env:CODEX_MUX_NODE_EXE = $resolvedNode.Path
+$env:CODEX_MUX_STREAM_IDLE_TIMEOUT_MS = $resolvedStreamIdleTimeoutMs
 if ($NoMuxKeepAlive) {
     Remove-Item Env:\CODEX_MUX_KEEP_ALIVE -ErrorAction SilentlyContinue
 } else {
@@ -198,10 +317,12 @@ Write-Host "  CODEX_MUX_SCRIPT_PATH=$env:CODEX_MUX_SCRIPT_PATH"
 Write-Host "  CODEX_MUX_CODEX_EXE=$env:CODEX_MUX_CODEX_EXE"
 Write-Host "  CODEX_MUX_NODE_EXE=$env:CODEX_MUX_NODE_EXE ($($resolvedNode.Version))"
 Write-Host "  CODEX_MUX_KEEP_ALIVE=$env:CODEX_MUX_KEEP_ALIVE"
+Write-Host "  CODEX_MUX_STREAM_IDLE_TIMEOUT_MS=$env:CODEX_MUX_STREAM_IDLE_TIMEOUT_MS"
 Write-Host "  Endpoint file: $endpointFile"
 
 if ($PrintOnly) {
     return
 }
 
+Start-LocalNtfyIfConfigured -RuntimeRoot $runtimeRoot
 Start-Process -FilePath $CodexDesktopExe -WorkingDirectory (Split-Path -Parent $CodexDesktopExe)

@@ -1,4 +1,4 @@
-# Codex Mobile Web
+﻿# Codex Mobile Web
 
 Codex Mobile Web is a local web client for reading and controlling Codex sessions from a phone or another browser on the same network. It talks to `codex app-server`, reads local Codex state, and exposes a compact mobile UI with message sending, image/file uploads, model/effort read-only display, quota display, live operation cards, and turn timing.
 
@@ -41,7 +41,7 @@ npm ci
 npm run check
 ```
 
-`npm ci` installs the small runtime dependency set used by optional Web Push support. `npm run check` syntax-checks the JavaScript files. On macOS, also run:
+`npm ci` installs the small runtime dependency set. `npm run check` syntax-checks the JavaScript files. On macOS, also run:
 
 ```bash
 npm run check:macos
@@ -257,6 +257,14 @@ If the machine has multiple network interfaces and the auto-detected phone URL i
 $env:CODEX_MOBILE_CONNECT_URL = "http://192.168.1.25:8787"
 ```
 
+When EasyTier subnet proxy is enabled for the LAN address, normally leave `CODEX_MOBILE_CONNECT_URL` unset. Mobile Web prefers the current physical LAN address over the EasyTier tunnel address when it builds QR codes and notification links.
+
+```powershell
+$env:CODEX_MOBILE_CONNECT_URL = ""
+```
+
+For this setup, advertise `<current-lan-ip>/32` from the PC in EasyTier subnet proxy and reconnect the phone-side EasyTier client after changes so the route is refreshed. The phone can then use `https://<current-lan-ip>:8787` both on LAN and through EasyTier. If DHCP later changes the PC address, update the EasyTier subnet proxy entry to the new physical LAN IP and restart Mobile Web/ntfy so generated links refresh.
+
 Manual login is still available:
 
 1. Copy the generated access key from the machine running the server.
@@ -353,44 +361,44 @@ Behavior:
 ## Interface Notes
 
 - Home view shows recent workspaces and recent threads.
-- The sidebar menu header includes a compact settings button. The settings panel contains the theme control (`跟随系统` / `深色` / `浅色`) and the font-size control (`小字` / `标准` / `大字` / `特大` / `超大`) using the same segmented-button style.
+- The sidebar menu header includes a compact settings button. The settings panel contains the theme control (`璺熼殢绯荤粺` / `娣辫壊` / `娴呰壊`) and the font-size control (`灏忓瓧` / `鏍囧噯` / `澶у瓧` / `鐗瑰ぇ` / `瓒呭ぇ`) using the same segmented-button style.
 - Theme and font-size choices are saved in the browser. Theme updates the page theme color metadata; iOS PWA status-bar color changes may require closing and reopening the installed app. The light theme now uses a slightly warmer page background so the daytime view is less cold gray while cards and controls stay crisp. Font size adjusts conversation text, markdown, code/table content, approval details, and the composer input.
 - The sidebar header also shows the app version/update pill. After login, Mobile Web checks the configured GitHub remote in the background. If the remote branch is ahead, the pill becomes an update action; tapping it asks for confirmation, applies only a clean fast-forward update, then exits the Node listener so the existing startup supervisor can restart it from the updated files.
 - When a conversation is scrollable and the user is away from the newest messages, a floating down-arrow button appears above the composer. Tapping it jumps directly back to the latest turn; normal rendering still avoids forcing the scroll position while the user is reading older content.
-- 中文说明：长对话如果因为恢复、切换线程或手动滚动停在历史消息中间，页面会在输入框上方显示“回到底部”浮动按钮。按钮只在当前线程已加载、内容可滚动且不在底部时出现；点击后立即回到最新 turn。用户阅读历史内容时，普通刷新仍不会强制自动滚到底部。PWA/手机浏览器如果仍显示旧界面，需要刷新一次或等待新的 service worker 缓存 `codex-mobile-shell-v36` 激活。
+- 涓枃璇存槑锛氶暱瀵硅瘽濡傛灉鍥犱负鎭㈠銆佸垏鎹㈢嚎绋嬫垨鎵嬪姩婊氬姩鍋滃湪鍘嗗彶娑堟伅涓棿锛岄〉闈細鍦ㄨ緭鍏ユ涓婃柟鏄剧ず鈥滃洖鍒板簳閮ㄢ€濇诞鍔ㄦ寜閽€傛寜閽彧鍦ㄥ綋鍓嶇嚎绋嬪凡鍔犺浇銆佸唴瀹瑰彲婊氬姩涓斾笉鍦ㄥ簳閮ㄦ椂鍑虹幇锛涚偣鍑诲悗绔嬪嵆鍥炲埌鏈€鏂?turn銆傜敤鎴烽槄璇诲巻鍙插唴瀹规椂锛屾櫘閫氬埛鏂颁粛涓嶄細寮哄埗鑷姩婊氬埌搴曢儴銆侾WA/鎵嬫満娴忚鍣ㄥ鏋滀粛鏄剧ず鏃х晫闈紝闇€瑕佸埛鏂颁竴娆℃垨绛夊緟鏂扮殑 service worker 缂撳瓨 `codex-mobile-shell-v36` 婵€娲汇€?
 - On phones and tablet portrait/touch layouts, the sidebar menu is not persistent: the main conversation fills the viewport, and the menu opens only after the user taps the top-left menu button. Wide desktop layouts keep the persistent sidebar. On coarse-pointer landscape tablets with enough room, Mobile Web uses a two-column layout with a persistent sidebar and full conversation pane.
 - On coarse-pointer landscape tablets, the composer uses a viewport-contained two-row compact layout: runtime indicators and quota on the first row, then attach/input/send on the second row. The split layout constrains both sidebar and main pane height so the composer stays inside the visible app surface.
 - On mobile/touch layouts, swiping right from the left screen edge opens the session list without waiting for a network refresh. If the existing session list is newer than 60 seconds, Mobile Web reuses it immediately; older lists open first and then refresh quietly in the background.
 - Thread lists and thread detail monitor rollout JSONL size. At the default `200MB` threshold, Mobile Web shows a context-size warning and offers a same-workspace continuation action. The warning can be skipped for the current thread size, and will reappear if that thread grows again past the stored size. After user confirmation, the action first asks the source thread to write a thread-specific handoff file, creates a source-named/date-suffixed continuation thread, sends a scoped bootstrap message, then archives the source thread.
 - The continuation bootstrap message explicitly carries source thread metadata, rollout size, inherited runtime settings, the source-thread-generated handoff file, bounded continuation lineage, recent visible turn summaries, and current-workspace `.agent-context/PROJECT_CONTEXT.md` / `.agent-context/HANDOFF.md` excerpts. It does not inject fixed private/public GitHub release rules; those appear only if the current workspace context or source-thread handoff says they are relevant.
-- Thread list rows support a left-swipe action to reveal `归档` for any visible thread. This is a direct archive shortcut and no longer starts rollout continuation from the swipe row.
+- Thread list rows support a left-swipe action to reveal `褰掓。` for any visible thread. This is a direct archive shortcut and no longer starts rollout continuation from the swipe row.
 - The left-swipe action stays open after a horizontal swipe until the user taps the card, taps the action, opens another row, or refreshes the list. Mobile browsers can emit a synthetic click after touch gestures, so the UI suppresses that same-gesture click to avoid immediately closing the action.
 - Long-pressing a session row opens a mobile action sheet with rename and continuation actions. The row disables accidental system text selection during the long press, while rename input fields still allow normal text selection and editing.
-- Agent replies include a `复制全文` action. Markdown code blocks and command/output detail blocks include smaller copy buttons so users can copy structured text without manually selecting content on iOS.
+- Agent replies include a `澶嶅埗鍏ㄦ枃` action. Markdown code blocks and command/output detail blocks include smaller copy buttons so users can copy structured text without manually selecting content on iOS.
 
-### Rollout 压缩续接
+### Rollout 鍘嬬缉缁帴
 
-当线程的 rollout JSONL 达到阈值时，界面按钮显示为“压缩续接”。默认提醒阈值是 `200MB`，可用 `CODEX_MOBILE_ROLLOUT_WARNING_BYTES` 覆盖。详情页提示可以点“跳过”暂时隐藏；隐藏记录按“线程 id + 当前 rollout 大小”保存，因此该线程继续增长后会再次提示。确认“压缩续接”后，Mobile Web 会先在旧线程中启动一个交接整理 turn，要求旧线程把本线程真实的交接重点写入当前工作区的 `.agent-context/thread-handoffs/<id>.md` 文件。该文件必须只总结源线程和当前工作区相关的目标、已完成事项、未完成事项、关键文件、验证结果和风险。
+褰撶嚎绋嬬殑 rollout JSONL 杈惧埌闃堝€兼椂锛岀晫闈㈡寜閽樉绀轰负鈥滃帇缂╃画鎺モ€濄€傞粯璁ゆ彁閱掗槇鍊兼槸 `200MB`锛屽彲鐢?`CODEX_MOBILE_ROLLOUT_WARNING_BYTES` 瑕嗙洊銆傝鎯呴〉鎻愮ず鍙互鐐光€滆烦杩団€濇殏鏃堕殣钘忥紱闅愯棌璁板綍鎸夆€滅嚎绋?id + 褰撳墠 rollout 澶у皬鈥濅繚瀛橈紝鍥犳璇ョ嚎绋嬬户缁闀垮悗浼氬啀娆℃彁绀恒€傜‘璁も€滃帇缂╃画鎺モ€濆悗锛孧obile Web 浼氬厛鍦ㄦ棫绾跨▼涓惎鍔ㄤ竴涓氦鎺ユ暣鐞?turn锛岃姹傛棫绾跨▼鎶婃湰绾跨▼鐪熷疄鐨勪氦鎺ラ噸鐐瑰啓鍏ュ綋鍓嶅伐浣滃尯鐨?`.agent-context/thread-handoffs/<id>.md` 鏂囦欢銆傝鏂囦欢蹇呴』鍙€荤粨婧愮嚎绋嬪拰褰撳墠宸ヤ綔鍖虹浉鍏崇殑鐩爣銆佸凡瀹屾垚浜嬮」銆佹湭瀹屾垚浜嬮」銆佸叧閿枃浠躲€侀獙璇佺粨鏋滃拰椋庨櫓銆?
 
-线程详情读取还有一个单独的性能阈值：`CODEX_MOBILE_THREAD_DETAIL_ROLLOUT_MAX_BYTES`，默认 `32MB`。当 rollout 超过这个值时，Mobile Web 不再先走昂贵的完整 `thread/read`，而是优先使用有数量上限的 `thread/turns/list` 读取最近 turns。这个阈值故意低于 `200MB` 的界面提醒阈值：例如几十 MB 到一百多 MB 的线程可以更快切换进入，但不会提前显示“压缩续接”警告。只有达到 `200MB` 提醒阈值后，界面才提示压缩续接。
+绾跨▼璇︽儏璇诲彇杩樻湁涓€涓崟鐙殑鎬ц兘闃堝€硷細`CODEX_MOBILE_THREAD_DETAIL_ROLLOUT_MAX_BYTES`锛岄粯璁?`32MB`銆傚綋 rollout 瓒呰繃杩欎釜鍊兼椂锛孧obile Web 涓嶅啀鍏堣蛋鏄傝吹鐨勫畬鏁?`thread/read`锛岃€屾槸浼樺厛浣跨敤鏈夋暟閲忎笂闄愮殑 `thread/turns/list` 璇诲彇鏈€杩?turns銆傝繖涓槇鍊兼晠鎰忎綆浜?`200MB` 鐨勭晫闈㈡彁閱掗槇鍊硷細渚嬪鍑犲崄 MB 鍒颁竴鐧惧 MB 鐨勭嚎绋嬪彲浠ユ洿蹇垏鎹㈣繘鍏ワ紝浣嗕笉浼氭彁鍓嶆樉绀衡€滃帇缂╃画鎺モ€濊鍛娿€傚彧鏈夎揪鍒?`200MB` 鎻愰啋闃堝€煎悗锛岀晫闈㈡墠鎻愮ず鍘嬬缉缁帴銆?
 
-旧线程写出交接文件后，Mobile Web 会尽量确认旧线程交接 turn 已完成，然后才创建同工作区的新续接线程，并在首条 bootstrap 消息中带入源线程 ID、标题、工作区、rollout 路径和大小、运行权限摘要、源线程交接文件、续接 lineage、最近源线程上下文，以及当前工作区 `.agent-context/PROJECT_CONTEXT.md` / `.agent-context/HANDOFF.md` 摘录。bootstrap 不再固定注入其他工作区或无关线程的发布/提交规则；只有当前工作区上下文或源线程交接文件明确涉及这些规则时，新线程才应加载它们。前端不会为了发起续接而强制打开源线程，避免源线程过大时先卡在 thread detail 读取；续接任务会通过 job 状态显示当前阶段，手机页面刷新后也会用本地保存的 job id 尝试恢复查询，完成后自动切到新线程。
+鏃х嚎绋嬪啓鍑轰氦鎺ユ枃浠跺悗锛孧obile Web 浼氬敖閲忕‘璁ゆ棫绾跨▼浜ゆ帴 turn 宸插畬鎴愶紝鐒跺悗鎵嶅垱寤哄悓宸ヤ綔鍖虹殑鏂扮画鎺ョ嚎绋嬶紝骞跺湪棣栨潯 bootstrap 娑堟伅涓甫鍏ユ簮绾跨▼ ID銆佹爣棰樸€佸伐浣滃尯銆乺ollout 璺緞鍜屽ぇ灏忋€佽繍琛屾潈闄愭憳瑕併€佹簮绾跨▼浜ゆ帴鏂囦欢銆佺画鎺?lineage銆佹渶杩戞簮绾跨▼涓婁笅鏂囷紝浠ュ強褰撳墠宸ヤ綔鍖?`.agent-context/PROJECT_CONTEXT.md` / `.agent-context/HANDOFF.md` 鎽樺綍銆俠ootstrap 涓嶅啀鍥哄畾娉ㄥ叆鍏朵粬宸ヤ綔鍖烘垨鏃犲叧绾跨▼鐨勫彂甯?鎻愪氦瑙勫垯锛涘彧鏈夊綋鍓嶅伐浣滃尯涓婁笅鏂囨垨婧愮嚎绋嬩氦鎺ユ枃浠舵槑纭秹鍙婅繖浜涜鍒欐椂锛屾柊绾跨▼鎵嶅簲鍔犺浇瀹冧滑銆傚墠绔笉浼氫负浜嗗彂璧风画鎺ヨ€屽己鍒舵墦寮€婧愮嚎绋嬶紝閬垮厤婧愮嚎绋嬭繃澶ф椂鍏堝崱鍦?thread detail 璇诲彇锛涚画鎺ヤ换鍔′細閫氳繃 job 鐘舵€佹樉绀哄綋鍓嶉樁娈碉紝鎵嬫満椤甸潰鍒锋柊鍚庝篃浼氱敤鏈湴淇濆瓨鐨?job id 灏濊瘯鎭㈠鏌ヨ锛屽畬鎴愬悗鑷姩鍒囧埌鏂扮嚎绋嬨€?
 
-这个动作不会原地改写或裁剪旧 rollout 文件；它通过“源线程写交接文件 + 新续接线程 + 旧线程归档”降低后续交互需要读取的历史文件体积。旧线程在交接文件生成且续接线程启动成功后才会归档，仍可从归档记录中找回。首条 bootstrap 会要求新线程先读取源线程交接文件，再读取工作区持久上下文，并显式避免确认与当前工作区无关的发布或提交规则。续接成功后，服务端还会把 `newThreadId -> sourceThreadId -> handoffFile` 追加到 `.agent-context/thread-handoffs/index.jsonl`；下一次继续压缩时，bootstrap 会带入最多几层 lineage 摘要，并明确要求 Agent 在历史事实、风险、未完成事项或架构判断不确定时先读取 lineage 指向的 handoff 文件，而不是凭当前上下文猜。
+杩欎釜鍔ㄤ綔涓嶄細鍘熷湴鏀瑰啓鎴栬鍓棫 rollout 鏂囦欢锛涘畠閫氳繃鈥滄簮绾跨▼鍐欎氦鎺ユ枃浠?+ 鏂扮画鎺ョ嚎绋?+ 鏃х嚎绋嬪綊妗ｂ€濋檷浣庡悗缁氦浜掗渶瑕佽鍙栫殑鍘嗗彶鏂囦欢浣撶Н銆傛棫绾跨▼鍦ㄤ氦鎺ユ枃浠剁敓鎴愪笖缁帴绾跨▼鍚姩鎴愬姛鍚庢墠浼氬綊妗ｏ紝浠嶅彲浠庡綊妗ｈ褰曚腑鎵惧洖銆傞鏉?bootstrap 浼氳姹傛柊绾跨▼鍏堣鍙栨簮绾跨▼浜ゆ帴鏂囦欢锛屽啀璇诲彇宸ヤ綔鍖烘寔涔呬笂涓嬫枃锛屽苟鏄惧紡閬垮厤纭涓庡綋鍓嶅伐浣滃尯鏃犲叧鐨勫彂甯冩垨鎻愪氦瑙勫垯銆傜画鎺ユ垚鍔熷悗锛屾湇鍔＄杩樹細鎶?`newThreadId -> sourceThreadId -> handoffFile` 杩藉姞鍒?`.agent-context/thread-handoffs/index.jsonl`锛涗笅涓€娆＄户缁帇缂╂椂锛宐ootstrap 浼氬甫鍏ユ渶澶氬嚑灞?lineage 鎽樿锛屽苟鏄庣‘瑕佹眰 Agent 鍦ㄥ巻鍙蹭簨瀹炪€侀闄┿€佹湭瀹屾垚浜嬮」鎴栨灦鏋勫垽鏂笉纭畾鏃跺厛璇诲彇 lineage 鎸囧悜鐨?handoff 鏂囦欢锛岃€屼笉鏄嚟褰撳墠涓婁笅鏂囩寽銆?
 
-交接文件和 lineage index 都属于本地运行态资料。创建交接目录时，服务端会在 `.agent-context/thread-handoffs/.gitignore` 写入忽略规则，防止这些自动生成的 Markdown/JSONL 资料被误提交。
+浜ゆ帴鏂囦欢鍜?lineage index 閮藉睘浜庢湰鍦拌繍琛屾€佽祫鏂欍€傚垱寤轰氦鎺ョ洰褰曟椂锛屾湇鍔＄浼氬湪 `.agent-context/thread-handoffs/.gitignore` 鍐欏叆蹇界暐瑙勫垯锛岄槻姝㈣繖浜涜嚜鍔ㄧ敓鎴愮殑 Markdown/JSONL 璧勬枡琚鎻愪氦銆?
 
-线程列表中的任意线程都可以向左滑动露出 `归档` 按钮，用于直接归档不再需要显示的会话。这个动作会先弹出确认提示，确认后调用 `/api/threads/<threadId>/archive`，成功后刷新列表；如果归档的是当前打开线程，前端会清空当前详情视图并回到未选中状态。主动压缩续接不再放在线程行左滑动作里，仍保留在超阈值详情提示和长按菜单动作中。
+绾跨▼鍒楄〃涓殑浠绘剰绾跨▼閮藉彲浠ュ悜宸︽粦鍔ㄩ湶鍑?`褰掓。` 鎸夐挳锛岀敤浜庣洿鎺ュ綊妗ｄ笉鍐嶉渶瑕佹樉绀虹殑浼氳瘽銆傝繖涓姩浣滀細鍏堝脊鍑虹‘璁ゆ彁绀猴紝纭鍚庤皟鐢?`/api/threads/<threadId>/archive`锛屾垚鍔熷悗鍒锋柊鍒楄〃锛涘鏋滃綊妗ｇ殑鏄綋鍓嶆墦寮€绾跨▼锛屽墠绔細娓呯┖褰撳墠璇︽儏瑙嗗浘骞跺洖鍒版湭閫変腑鐘舵€併€備富鍔ㄥ帇缂╃画鎺ヤ笉鍐嶆斁鍦ㄧ嚎绋嬭宸︽粦鍔ㄤ綔閲岋紝浠嶄繚鐣欏湪瓒呴槇鍊艰鎯呮彁绀哄拰闀挎寜鑿滃崟鍔ㄤ綔涓€?
 
-左滑展开后，`归档` 按钮会保持可见，直到用户点击该按钮、点击线程卡片收起、打开另一行，或者刷新线程列表。移动浏览器在触摸滑动后可能补发一次合成点击，前端会吞掉这次同手势点击，避免按钮刚露出就被立即收起。
+宸︽粦灞曞紑鍚庯紝`褰掓。` 鎸夐挳浼氫繚鎸佸彲瑙侊紝鐩村埌鐢ㄦ埛鐐瑰嚮璇ユ寜閽€佺偣鍑荤嚎绋嬪崱鐗囨敹璧枫€佹墦寮€鍙︿竴琛岋紝鎴栬€呭埛鏂扮嚎绋嬪垪琛ㄣ€傜Щ鍔ㄦ祻瑙堝櫒鍦ㄨЕ鎽告粦鍔ㄥ悗鍙兘琛ュ彂涓€娆″悎鎴愮偣鍑伙紝鍓嶇浼氬悶鎺夎繖娆″悓鎵嬪娍鐐瑰嚮锛岄伩鍏嶆寜閽垰闇插嚭灏辫绔嬪嵆鏀惰捣銆?
 
-iOS/PWA 的横滑手势使用 Touch Events 路径处理；如果系统在横滑过程中发出 `touchcancel` / `pointercancel`，前端会根据最后一次横向位移完成展开判定，而不是直接收起按钮。
+iOS/PWA 鐨勬í婊戞墜鍔夸娇鐢?Touch Events 璺緞澶勭悊锛涘鏋滅郴缁熷湪妯粦杩囩▼涓彂鍑?`touchcancel` / `pointercancel`锛屽墠绔細鏍规嵁鏈€鍚庝竴娆℃í鍚戜綅绉诲畬鎴愬睍寮€鍒ゅ畾锛岃€屼笉鏄洿鎺ユ敹璧锋寜閽€?
 
-- The top-right timer shows current turn elapsed time as `本轮 HH:MM:SS`.
+- The top-right timer shows current turn elapsed time as `鏈疆 HH:MM:SS`.
 - The timer is red while a turn is active and muted after completion.
-- During an active turn, the timer may append a compact activity label such as `思考`, `输出`, `命令`, `文件`, `工具`, `搜索`, `同步`, or `等待批准`.
-- The timer uses a fixed elapsed-time segment, so activity label length changes do not move the `本轮 HH:MM:SS` text.
-- After the latest turn finishes, the timer switches to muted styling and shows `已结束` instead of any in-progress activity label.
+- During an active turn, the timer may append a compact activity label such as `鎬濊€僠, `杈撳嚭`, `鍛戒护`, `鏂囦欢`, `宸ュ叿`, `鎼滅储`, `鍚屾`, or `绛夊緟鎵瑰噯`.
+- The timer uses a fixed elapsed-time segment, so activity label length changes do not move the `鏈疆 HH:MM:SS` text.
+- After the latest turn finishes, the timer switches to muted styling and shows `宸茬粨鏉焋 instead of any in-progress activity label.
 - Live reasoning is not rendered as conversation rows.
 - Command/file/tool activity appears as compact operation cards.
 - Consecutive command/file operation updates show only the latest operation card unless normal visible content appears between two operations.
@@ -398,156 +406,150 @@ iOS/PWA 的横滑手势使用 Touch Events 路径处理；如果系统在横滑�
 - Model, reasoning effort, and permission can be changed before sending. Existing-thread sends submit the selected values with the next `turn/start`; new-thread first messages submit the selected values when creating and starting the first turn.
 - The composer shows 5-hour and weekly quota as separate reset-aware chips when app-server sends rate-limit updates. Rate-limit updates are cached by model key, and mobile quota display follows the currently selected composer model.
 - The send button follows Codex Desktop behavior: empty composer during an active turn shows `Stop`; typed text or attachments switch it back to `Send`.
-- When message submission is slow or fails, the UI shows an explicit sending/failed state, keeps the text and attachments available for retry, and logs a compact client event to `/api/client-events` for diagnostics. Quota/rate-limit failures are normalized into a model-specific "额度不足，请切换模型后重试" message when the backend error text indicates an exhausted limit.
+- When message submission is slow or fails, the UI shows an explicit sending/failed state, keeps the text and attachments available for retry, and logs a compact client event to `/api/client-events` for diagnostics. Quota/rate-limit failures are normalized into a model-specific "棰濆害涓嶈冻锛岃鍒囨崲妯″瀷鍚庨噸璇? message when the backend error text indicates an exhausted limit.
 - Composer drafts are saved in the browser per thread and per new-thread workspace. Text uses `localStorage`, attachments use IndexedDB when available, and the submitted draft is cleared only after a successful send.
-- The send button has a guarded click path and a short watchdog. If a tap does not submit or a request stalls, Mobile Web reports the condition without forcing a full session reload, reducing the "假死" feeling during network or app-server delays.
-- When a thread transitions from running to completed, Mobile Web shows an in-page completion toast in the open browser session. It can also play a short local completion tone or haptic notification. Web Push remains the cross-device/background notification path.
+- The send button has a guarded click path and a short watchdog. If a tap does not submit or a request stalls, Mobile Web reports the condition without forcing a full session reload, reducing the "鍋囨" feeling during network or app-server delays.
+- When a thread transitions from running to completed, Mobile Web shows an in-page completion toast in the open browser session. It can also play a short local completion tone or haptic notification. ntfy is the external/background notification path.
 - The message input uses a `contenteditable` textbox instead of a native `textarea` to reduce the extra iOS browser input accessory toolbar. Enter sends; Shift+Enter inserts a newline.
 - The web app avoids programmatic composer focus after send, thread switch, refresh, and mobile foreground recovery. Mobile keyboards should open only after the user explicitly taps the message input.
-- 中文说明：重新安装 PWA 后，Web Push 按钮会在初始化时从隐藏状态恢复显示，并根据当前环境显示“启用通知”“发送测试通知”“需要 HTTPS”“不支持”或“通知已阻止”。如果按钮提示需要 HTTPS，请确认手机端通过 HTTPS 地址打开；如果提示已阻止，需要到系统/浏览器站点权限里重新允许通知。
 
-### 2026-05-10 Public 发布说明
+### 2026-05-10 Public 鍙戝竷璇存槑
 
-本次 public 发布同步了最近一批移动端体验和 PWA 稳定性修正，重点是让公开仓库部署者在重新安装 PWA、启用推送和浅色主题使用时获得与当前私有验证版本一致的行为。
+鏈 public 鍙戝竷鍚屾浜嗘渶杩戜竴鎵圭Щ鍔ㄧ浣撻獙鍜?PWA 绋冲畾鎬т慨姝ｏ紝閲嶇偣鏄鍏紑浠撳簱閮ㄧ讲鑰呭湪閲嶆柊瀹夎 PWA銆佸惎鐢ㄦ帹閫佸拰娴呰壊涓婚浣跨敤鏃惰幏寰椾笌褰撳墠绉佹湁楠岃瘉鐗堟湰涓€鑷寸殑琛屼负銆?
 
-- PWA 安装仍保持全屏 `standalone` 模式，并在 manifest 中加入稳定 `id: "/"`、`display_override` 和 `launch_handler` 偏好。支持该能力的浏览器会更倾向于聚焦或导航已有客户端，降低重复打开独立 PWA 窗口的概率；不支持的浏览器会忽略该字段。
-- 入口恢复提示保持关闭状态。进入网页/PWA 时不会显示 `Codex / 正在恢复界面 / 继续进入` 之类的覆盖提示，避免正常刷新时被旧页面提示打断。
-- Web Push 通知点击逻辑调整为：优先聚焦已有 Mobile Web 窗口；如果必须新开窗口，则先打开 `/`，再通过 service worker 消息把目标线程 id 交给前端切换。这样可以减少 `/?thread=...` 被移动端 PWA 当作新启动目标的机会。
-- 重新安装 PWA 后，通知按钮会显式移除初始 `hidden` 状态。按钮不再因为干净安装的 HTML 初始 class 而消失，用户可以继续看到当前通知能力状态并重新注册 Web Push。
-- 浅色主题主背景从偏冷灰调整为更暖的浅色底色，并同步早期 `theme-color`，减少进入浅色模式时顶部颜色和页面背景不一致的闪动。
-- Public 包版本升到 `0.1.2`，便于已经部署的实例通过更新提示和版本号确认这次发布已经生效。
-- Public service worker 缓存升级到 `codex-mobile-shell-v14`。已安装到主屏幕的旧 PWA 可能需要关闭后重新打开，或等待 service worker 激活后再刷新一次，才能完全拿到新的 HTML、CSS、JS 和推送点击逻辑。
+- PWA 瀹夎浠嶄繚鎸佸叏灞?`standalone` 妯″紡锛屽苟鍦?manifest 涓姞鍏ョǔ瀹?`id: "/"`銆乣display_override` 鍜?`launch_handler` 鍋忓ソ銆傛敮鎸佽鑳藉姏鐨勬祻瑙堝櫒浼氭洿鍊惧悜浜庤仛鐒︽垨瀵艰埅宸叉湁瀹㈡埛绔紝闄嶄綆閲嶅鎵撳紑鐙珛 PWA 绐楀彛鐨勬鐜囷紱涓嶆敮鎸佺殑娴忚鍣ㄤ細蹇界暐璇ュ瓧娈点€?
+- 鍏ュ彛鎭㈠鎻愮ず淇濇寔鍏抽棴鐘舵€併€傝繘鍏ョ綉椤?PWA 鏃朵笉浼氭樉绀?`Codex / 姝ｅ湪鎭㈠鐣岄潰 / 缁х画杩涘叆` 涔嬬被鐨勮鐩栨彁绀猴紝閬垮厤姝ｅ父鍒锋柊鏃惰鏃ч〉闈㈡彁绀烘墦鏂€?
+- 娴呰壊涓婚涓昏儗鏅粠鍋忓喎鐏拌皟鏁翠负鏇存殩鐨勬祬鑹插簳鑹诧紝骞跺悓姝ユ棭鏈?`theme-color`锛屽噺灏戣繘鍏ユ祬鑹叉ā寮忔椂椤堕儴棰滆壊鍜岄〉闈㈣儗鏅笉涓€鑷寸殑闂姩銆?
+- Public 鍖呯増鏈崌鍒?`0.1.2`锛屼究浜庡凡缁忛儴缃茬殑瀹炰緥閫氳繃鏇存柊鎻愮ず鍜岀増鏈彿纭杩欐鍙戝竷宸茬粡鐢熸晥銆?
+- Public service worker 缂撳瓨鍗囩骇鍒?`codex-mobile-shell-v14`銆傚凡瀹夎鍒颁富灞忓箷鐨勬棫 PWA 鍙兘闇€瑕佸叧闂悗閲嶆柊鎵撳紑锛屾垨绛夊緟 service worker 婵€娲诲悗鍐嶅埛鏂颁竴娆★紝鎵嶈兘瀹屽叏鎷垮埌鏂扮殑 HTML銆丆SS銆丣S 鍜屾帹閫佺偣鍑婚€昏緫銆?
 
-### 2026-05-11 Public 发布说明
+### 2026-05-11 Public 鍙戝竷璇存槑
 
-本次 public 发布合入了 iPad 横屏双栏布局优化。它只改变较宽触控横屏设备上的菜单呈现方式，不改变手机、窄屏、iPad 竖屏和桌面端的主要交互。
+鏈 public 鍙戝竷鍚堝叆浜?iPad 妯睆鍙屾爮甯冨眬浼樺寲銆傚畠鍙敼鍙樿緝瀹借Е鎺фí灞忚澶囦笂鐨勮彍鍗曞憟鐜版柟寮忥紝涓嶆敼鍙樻墜鏈恒€佺獎灞忋€乮Pad 绔栧睆鍜屾闈㈢鐨勪富瑕佷氦浜掋€?
 
-- iPad 或类似触控平板在横屏、宽度至少约 `900px` 且高度至少约 `600px` 时，会显示左侧常驻 session/sidebar 和右侧对话区。这样横屏使用时可以直接切换线程，不需要每次点左上角菜单。
-- 手机、窄屏窗口和 iPad 竖屏仍然使用抽屉式侧栏；主对话区继续占满屏幕，左边缘右滑和左上角菜单按钮仍按原逻辑打开 session 列表。
-- 前端 JavaScript 的“是否抽屉模式”判断与 CSS 断点保持一致，避免横屏平板上 CSS 已经显示双栏、JS 仍按抽屉状态处理的错位。
-- 横屏双栏模式下隐藏移动端菜单按钮，减少顶部栏上的重复入口；桌面宽屏的常驻侧栏行为不受影响。
-- Public service worker 缓存升级到 `codex-mobile-shell-v15`。已经安装到主屏幕或浏览器缓存中的旧版本可能需要刷新一次，或等待新的 service worker 激活后，才能拿到这次布局 CSS 和前端 JS。
+- iPad 鎴栫被浼艰Е鎺у钩鏉垮湪妯睆銆佸搴﹁嚦灏戠害 `900px` 涓旈珮搴﹁嚦灏戠害 `600px` 鏃讹紝浼氭樉绀哄乏渚у父椹?session/sidebar 鍜屽彸渚у璇濆尯銆傝繖鏍锋í灞忎娇鐢ㄦ椂鍙互鐩存帴鍒囨崲绾跨▼锛屼笉闇€瑕佹瘡娆＄偣宸︿笂瑙掕彍鍗曘€?
+- 鎵嬫満銆佺獎灞忕獥鍙ｅ拰 iPad 绔栧睆浠嶇劧浣跨敤鎶藉眽寮忎晶鏍忥紱涓诲璇濆尯缁х画鍗犳弧灞忓箷锛屽乏杈圭紭鍙虫粦鍜屽乏涓婅鑿滃崟鎸夐挳浠嶆寜鍘熼€昏緫鎵撳紑 session 鍒楄〃銆?
+- 鍓嶇 JavaScript 鐨勨€滄槸鍚︽娊灞夋ā寮忊€濆垽鏂笌 CSS 鏂偣淇濇寔涓€鑷达紝閬垮厤妯睆骞虫澘涓?CSS 宸茬粡鏄剧ず鍙屾爮銆丣S 浠嶆寜鎶藉眽鐘舵€佸鐞嗙殑閿欎綅銆?
+- 妯睆鍙屾爮妯″紡涓嬮殣钘忕Щ鍔ㄧ鑿滃崟鎸夐挳锛屽噺灏戦《閮ㄦ爮涓婄殑閲嶅鍏ュ彛锛涙闈㈠灞忕殑甯搁┗渚ф爮琛屼负涓嶅彈褰卞搷銆?
+- Public service worker 缂撳瓨鍗囩骇鍒?`codex-mobile-shell-v15`銆傚凡缁忓畨瑁呭埌涓诲睆骞曟垨娴忚鍣ㄧ紦瀛樹腑鐨勬棫鐗堟湰鍙兘闇€瑕佸埛鏂颁竴娆★紝鎴栫瓑寰呮柊鐨?service worker 婵€娲诲悗锛屾墠鑳芥嬁鍒拌繖娆″竷灞€ CSS 鍜屽墠绔?JS銆?
 
-### 2026-05-11 Public 发布说明（续）
+### 2026-05-11 Public 鍙戝竷璇存槑锛堢画锛?
 
-本次 public 继续合入剩余移动端改动（PR #14、#15、#16、#17、#19），重点覆盖线程创建入口、移动端交互反馈、线程切换诊断和模型/推理只读策略。
+鏈 public 缁х画鍚堝叆鍓╀綑绉诲姩绔敼鍔紙PR #14銆?15銆?16銆?17銆?19锛夛紝閲嶇偣瑕嗙洊绾跨▼鍒涘缓鍏ュ彛銆佺Щ鍔ㄧ浜や簰鍙嶉銆佺嚎绋嬪垏鎹㈣瘖鏂拰妯″瀷/鎺ㄧ悊鍙绛栫暐銆?
 
-- 新增移动端侧栏“新建对话”入口：可先选 workspace，再发送首条消息创建新会话；workspace 下拉在手机端使用可滚动自定义列表，避免被底部输入区遮挡。
-- 运行中追加输入增加“引导”反馈：当当前 turn 正在运行且输入框有内容时，发送按钮显示为“引导”，并提供“引导中/已送达/失败/完成”状态提示，降低误判为卡顿的概率。
-- 增加线程切换与恢复诊断事件：记录 `thread_switch_*`、`mobile_resume_slow`、`mobile_resume_error` 等客户端事件，便于和服务端日志对齐分析卡顿位置。
-- 手机端 Model/Reasoning 改为只读展示：从当前线程或默认运行时读取显示值，不再在手机端提供可编辑下拉，也不再在消息发送、压缩续接、新建对话首条消息中提交 `model/effort` 字段。
-- mux 与 server 增加同步健康日志和日志裁剪，降低长时间运行后的日志膨胀风险并提高排障可见性。
-- 本批前端资源较多，public service worker 缓存升级到 `codex-mobile-shell-v16`。已安装 PWA 或命中旧缓存的浏览器需要刷新一次或等待 service worker 激活后再验证最新界面。
+- 鏂板绉诲姩绔晶鏍忊€滄柊寤哄璇濃€濆叆鍙ｏ細鍙厛閫?workspace锛屽啀鍙戦€侀鏉℃秷鎭垱寤烘柊浼氳瘽锛泈orkspace 涓嬫媺鍦ㄦ墜鏈虹浣跨敤鍙粴鍔ㄨ嚜瀹氫箟鍒楄〃锛岄伩鍏嶈搴曢儴杈撳叆鍖洪伄鎸°€?
+- 杩愯涓拷鍔犺緭鍏ュ鍔犫€滃紩瀵尖€濆弽棣堬細褰撳綋鍓?turn 姝ｅ湪杩愯涓旇緭鍏ユ鏈夊唴瀹规椂锛屽彂閫佹寜閽樉绀轰负鈥滃紩瀵尖€濓紝骞舵彁渚涒€滃紩瀵间腑/宸查€佽揪/澶辫触/瀹屾垚鈥濈姸鎬佹彁绀猴紝闄嶄綆璇垽涓哄崱椤跨殑姒傜巼銆?
+- 澧炲姞绾跨▼鍒囨崲涓庢仮澶嶈瘖鏂簨浠讹細璁板綍 `thread_switch_*`銆乣mobile_resume_slow`銆乣mobile_resume_error` 绛夊鎴风浜嬩欢锛屼究浜庡拰鏈嶅姟绔棩蹇楀榻愬垎鏋愬崱椤夸綅缃€?
+- 鎵嬫満绔?Model/Reasoning 鏀逛负鍙灞曠ず锛氫粠褰撳墠绾跨▼鎴栭粯璁よ繍琛屾椂璇诲彇鏄剧ず鍊硷紝涓嶅啀鍦ㄦ墜鏈虹鎻愪緵鍙紪杈戜笅鎷夛紝涔熶笉鍐嶅湪娑堟伅鍙戦€併€佸帇缂╃画鎺ャ€佹柊寤哄璇濋鏉℃秷鎭腑鎻愪氦 `model/effort` 瀛楁銆?
+- mux 涓?server 澧炲姞鍚屾鍋ュ悍鏃ュ織鍜屾棩蹇楄鍓紝闄嶄綆闀挎椂闂磋繍琛屽悗鐨勬棩蹇楄啫鑳€椋庨櫓骞舵彁楂樻帓闅滃彲瑙佹€с€?
+- 鏈壒鍓嶇璧勬簮杈冨锛宲ublic service worker 缂撳瓨鍗囩骇鍒?`codex-mobile-shell-v16`銆傚凡瀹夎 PWA 鎴栧懡涓棫缂撳瓨鐨勬祻瑙堝櫒闇€瑕佸埛鏂颁竴娆℃垨绛夊緟 service worker 婵€娲诲悗鍐嶉獙璇佹渶鏂扮晫闈€?
 
-### 2026-05-11 Public 发布说明（续二）
+### 2026-05-11 Public 鍙戝竷璇存槑锛堢画浜岋級
 
-本次 public 继续合入 PR #21、#22、#23，重点是 iPad 横屏输入区稳定性、线程切换卡顿优化，以及桌面端错过通知后的补发能力。
+鏈 public 缁х画鍚堝叆 PR #21銆?22銆?23锛岄噸鐐规槸 iPad 妯睆杈撳叆鍖虹ǔ瀹氭€с€佺嚎绋嬪垏鎹㈠崱椤夸紭鍖栵紝浠ュ強妗岄潰绔敊杩囬€氱煡鍚庣殑琛ュ彂鑳藉姏銆?
 
-- iPad 横屏（粗指针 + landscape）下，Composer 改为两行紧凑布局：第一行展示运行时控制与额度，第二行展示附件/输入框/发送，避免分屏宽度下控件挤压或遮挡。
-- 新增横屏输入时的键盘避让逻辑：基于 `visualViewport` 计算键盘占用高度，在平板横屏聚焦输入框时抬升 Composer，减少键盘覆盖输入区的问题。
-- 线程切换与刷新链路增加中止控制：切换线程会终止旧的 detail refresh/poll 请求，避免慢请求回写覆盖当前线程，降低“切线程后还在等上一线程返回”的卡顿感。
-- 轮询节奏改为分级退避：短时间稳定后自动放慢刷新频率，减少无效请求和前端负担，同时保持活跃线程的及时更新。
-- mux 重放策略更新：桌面端现在默认也参与历史通知重放；同时 replay buffer 改为缓存完整通知，再按客户端类型做发送时裁剪，避免桌面端重连后缺失关键 turn/item 事件。
-- 新增回归测试：`test/tablet-layout.test.js`、`test/mobile-polling.test.js`、`test/protocol.test.js`，分别覆盖平板横屏布局、切线程中止逻辑、桌面端重放补发行为。
-- public service worker 缓存升级到 `codex-mobile-shell-v17`。已安装 PWA 的设备可能需要刷新一次或等待新 service worker 激活后再验证以上改动。
+- iPad 妯睆锛堢矖鎸囬拡 + landscape锛変笅锛孋omposer 鏀逛负涓よ绱у噾甯冨眬锛氱涓€琛屽睍绀鸿繍琛屾椂鎺у埗涓庨搴︼紝绗簩琛屽睍绀洪檮浠?杈撳叆妗?鍙戦€侊紝閬垮厤鍒嗗睆瀹藉害涓嬫帶浠舵尋鍘嬫垨閬尅銆?
+- 鏂板妯睆杈撳叆鏃剁殑閿洏閬胯閫昏緫锛氬熀浜?`visualViewport` 璁＄畻閿洏鍗犵敤楂樺害锛屽湪骞虫澘妯睆鑱氱劍杈撳叆妗嗘椂鎶崌 Composer锛屽噺灏戦敭鐩樿鐩栬緭鍏ュ尯鐨勯棶棰樸€?
+- 绾跨▼鍒囨崲涓庡埛鏂伴摼璺鍔犱腑姝㈡帶鍒讹細鍒囨崲绾跨▼浼氱粓姝㈡棫鐨?detail refresh/poll 璇锋眰锛岄伩鍏嶆參璇锋眰鍥炲啓瑕嗙洊褰撳墠绾跨▼锛岄檷浣庘€滃垏绾跨▼鍚庤繕鍦ㄧ瓑涓婁竴绾跨▼杩斿洖鈥濈殑鍗￠】鎰熴€?
+- 杞鑺傚鏀逛负鍒嗙骇閫€閬匡細鐭椂闂寸ǔ瀹氬悗鑷姩鏀炬參鍒锋柊棰戠巼锛屽噺灏戞棤鏁堣姹傚拰鍓嶇璐熸媴锛屽悓鏃朵繚鎸佹椿璺冪嚎绋嬬殑鍙婃椂鏇存柊銆?
+- mux 閲嶆斁绛栫暐鏇存柊锛氭闈㈢鐜板湪榛樿涔熷弬涓庡巻鍙查€氱煡閲嶆斁锛涘悓鏃?replay buffer 鏀逛负缂撳瓨瀹屾暣閫氱煡锛屽啀鎸夊鎴风绫诲瀷鍋氬彂閫佹椂瑁佸壀锛岄伩鍏嶆闈㈢閲嶈繛鍚庣己澶卞叧閿?turn/item 浜嬩欢銆?
+- 鏂板鍥炲綊娴嬭瘯锛歚test/tablet-layout.test.js`銆乣test/mobile-polling.test.js`銆乣test/protocol.test.js`锛屽垎鍒鐩栧钩鏉挎í灞忓竷灞€銆佸垏绾跨▼涓閫昏緫銆佹闈㈢閲嶆斁琛ュ彂琛屼负銆?
+- public service worker 缂撳瓨鍗囩骇鍒?`codex-mobile-shell-v17`銆傚凡瀹夎 PWA 鐨勮澶囧彲鑳介渶瑕佸埛鏂颁竴娆℃垨绛夊緟鏂?service worker 婵€娲诲悗鍐嶉獙璇佷互涓婃敼鍔ㄣ€?
 
-### 2026-05-11 Public 发布说明（续三）
+### 2026-05-11 Public 鍙戝竷璇存槑锛堢画涓夛級
 
-本次 public 合入 PR #18，并按当前指令以 PR 的交互为准：线程列表左滑动作从“压缩续接”改为“归档”。这会覆盖上一版在线程行左滑里提供主动续接的行为。
+鏈 public 鍚堝叆 PR #18锛屽苟鎸夊綋鍓嶆寚浠や互 PR 鐨勪氦浜掍负鍑嗭細绾跨▼鍒楄〃宸︽粦鍔ㄤ綔浠庘€滃帇缂╃画鎺モ€濇敼涓衡€滃綊妗ｂ€濄€傝繖浼氳鐩栦笂涓€鐗堝湪绾跨▼琛屽乏婊戦噷鎻愪緵涓诲姩缁帴鐨勮涓恒€?
 
-- 线程列表行左滑后显示 `归档` 按钮。点击后先确认，确认才会调用后端归档接口，避免误触直接隐藏会话。
-- 新增 `POST /api/threads/<threadId>/archive`。后端优先通过 app-server `thread/archive` 执行归档；如果线程已经归档、找不到或本地状态已经显示隐藏，会把这类情况视为幂等成功。
-- 线程列表过滤增强：服务端会读取 `state_5.sqlite` 中的 archived 状态、`archived_sessions` 目录、以及 `.jsonl.bak/.backup/.old` 这类备份 rollout 路径，把已归档或备份会话从可见列表里排除。
-- 前端同步隐藏 `.jsonl.bak/.backup/.old` 备份 rollout，减少弱网络或本地状态回退时重新显示备份会话的概率。
-- 保留超阈值详情页里的“压缩续接”流程，也保留长按菜单里的续接入口；本次只改变线程行左滑动作。
-- 新增 `test/thread-archive.test.js`，覆盖左滑归档选择器、后端归档路由、以及合并后只保留一个 `mergeThreadStateFromStateDb` 的静态回归检查。
-- public service worker 缓存升级到 `codex-mobile-shell-v18`。已安装 PWA 的设备需要刷新或等待新 service worker 激活后，才能看到左滑按钮文案和行为变化。
+- 绾跨▼鍒楄〃琛屽乏婊戝悗鏄剧ず `褰掓。` 鎸夐挳銆傜偣鍑诲悗鍏堢‘璁わ紝纭鎵嶄細璋冪敤鍚庣褰掓。鎺ュ彛锛岄伩鍏嶈瑙︾洿鎺ラ殣钘忎細璇濄€?
+- 鏂板 `POST /api/threads/<threadId>/archive`銆傚悗绔紭鍏堥€氳繃 app-server `thread/archive` 鎵ц褰掓。锛涘鏋滅嚎绋嬪凡缁忓綊妗ｃ€佹壘涓嶅埌鎴栨湰鍦扮姸鎬佸凡缁忔樉绀洪殣钘忥紝浼氭妸杩欑被鎯呭喌瑙嗕负骞傜瓑鎴愬姛銆?
+- 绾跨▼鍒楄〃杩囨护澧炲己锛氭湇鍔＄浼氳鍙?`state_5.sqlite` 涓殑 archived 鐘舵€併€乣archived_sessions` 鐩綍銆佷互鍙?`.jsonl.bak/.backup/.old` 杩欑被澶囦唤 rollout 璺緞锛屾妸宸插綊妗ｆ垨澶囦唤浼氳瘽浠庡彲瑙佸垪琛ㄩ噷鎺掗櫎銆?
+- 鍓嶇鍚屾闅愯棌 `.jsonl.bak/.backup/.old` 澶囦唤 rollout锛屽噺灏戝急缃戠粶鎴栨湰鍦扮姸鎬佸洖閫€鏃堕噸鏂版樉绀哄浠戒細璇濈殑姒傜巼銆?
+- 淇濈暀瓒呴槇鍊艰鎯呴〉閲岀殑鈥滃帇缂╃画鎺モ€濇祦绋嬶紝涔熶繚鐣欓暱鎸夎彍鍗曢噷鐨勭画鎺ュ叆鍙ｏ紱鏈鍙敼鍙樼嚎绋嬭宸︽粦鍔ㄤ綔銆?
+- 鏂板 `test/thread-archive.test.js`锛岃鐩栧乏婊戝綊妗ｉ€夋嫨鍣ㄣ€佸悗绔綊妗ｈ矾鐢便€佷互鍙婂悎骞跺悗鍙繚鐣欎竴涓?`mergeThreadStateFromStateDb` 鐨勯潤鎬佸洖褰掓鏌ャ€?
+- public service worker 缂撳瓨鍗囩骇鍒?`codex-mobile-shell-v18`銆傚凡瀹夎 PWA 鐨勮澶囬渶瑕佸埛鏂版垨绛夊緟鏂?service worker 婵€娲诲悗锛屾墠鑳界湅鍒板乏婊戞寜閽枃妗堝拰琛屼负鍙樺寲銆?
 
-### 2026-05-11 Public 发布说明（续四）
+### 2026-05-11 Public 鍙戝竷璇存槑锛堢画鍥涳級
 
-本次 public 合入 PR #24 和 PR #25。PR #25 已包含 PR #24 的提交，因此以 PR #25 为主合并；PR #24 的 iPad 横屏 Composer 溢出修复也包含在本次提交中。
+鏈 public 鍚堝叆 PR #24 鍜?PR #25銆侾R #25 宸插寘鍚?PR #24 鐨勬彁浜わ紝鍥犳浠?PR #25 涓轰富鍚堝苟锛汸R #24 鐨?iPad 妯睆 Composer 婧㈠嚭淇涔熷寘鍚湪鏈鎻愪氦涓€?
 
-- iPad 横屏双栏布局再次收紧：左侧栏宽度改为 `clamp(340px, 36vw, 400px)`，主区和侧栏都设置 `min-height: 0` / `max-height: 100%`，避免分屏或横屏时 Composer 溢出可视区域。
-- 移除上一版基于 `visualViewport` 的 Composer 键盘抬升逻辑，改为通过稳定的网格高度和容器约束控制布局；这减少了横屏输入时由 transform 引起的额外位移风险。
-- Composer 顶部控制区改为固定高度 chip/card 布局：Model 和 Reasoning 合并为一个只读字段，Permission 改为只读字段；手机端不再提交 `permissionMode`，避免移动端运行权限和桌面端线程设置不一致。
-- 额度显示从 `5小时 | 周额度` 的单行文本改为两个独立 quota chip，显示剩余额度和短格式重置时间，并根据剩余比例显示正常、警告、危险三种颜色。
-- 手机窄屏下隐藏单独的 Permission chip，把模型、推理和权限压缩到一个状态 chip 内；两个额度 chip 保持同一行显示，减少 Composer 控件换行和挤压。
-- 新增 `test/composer-quota.test.js`，并更新 `test/tablet-layout.test.js`，覆盖 Composer chip、quota chip、手机布局、平板横屏布局和固定高度控制。
-- public service worker 缓存升级到 `codex-mobile-shell-v34`。已安装 PWA 的设备需要刷新或等待新 service worker 激活后，才能拿到新的 Composer CSS/JS。
+- iPad 妯睆鍙屾爮甯冨眬鍐嶆鏀剁揣锛氬乏渚ф爮瀹藉害鏀逛负 `clamp(340px, 36vw, 400px)`锛屼富鍖哄拰渚ф爮閮借缃?`min-height: 0` / `max-height: 100%`锛岄伩鍏嶅垎灞忔垨妯睆鏃?Composer 婧㈠嚭鍙鍖哄煙銆?
+- 绉婚櫎涓婁竴鐗堝熀浜?`visualViewport` 鐨?Composer 閿洏鎶崌閫昏緫锛屾敼涓洪€氳繃绋冲畾鐨勭綉鏍奸珮搴﹀拰瀹瑰櫒绾︽潫鎺у埗甯冨眬锛涜繖鍑忓皯浜嗘í灞忚緭鍏ユ椂鐢?transform 寮曡捣鐨勯澶栦綅绉婚闄┿€?
+- Composer 椤堕儴鎺у埗鍖烘敼涓哄浐瀹氶珮搴?chip/card 甯冨眬锛歁odel 鍜?Reasoning 鍚堝苟涓轰竴涓彧璇诲瓧娈碉紝Permission 鏀逛负鍙瀛楁锛涙墜鏈虹涓嶅啀鎻愪氦 `permissionMode`锛岄伩鍏嶇Щ鍔ㄧ杩愯鏉冮檺鍜屾闈㈢绾跨▼璁剧疆涓嶄竴鑷淬€?
+- 棰濆害鏄剧ず浠?`5灏忔椂 | 鍛ㄩ搴 鐨勫崟琛屾枃鏈敼涓轰袱涓嫭绔?quota chip锛屾樉绀哄墿浣欓搴﹀拰鐭牸寮忛噸缃椂闂达紝骞舵牴鎹墿浣欐瘮渚嬫樉绀烘甯搞€佽鍛娿€佸嵄闄╀笁绉嶉鑹层€?
+- 鎵嬫満绐勫睆涓嬮殣钘忓崟鐙殑 Permission chip锛屾妸妯″瀷銆佹帹鐞嗗拰鏉冮檺鍘嬬缉鍒颁竴涓姸鎬?chip 鍐咃紱涓や釜棰濆害 chip 淇濇寔鍚屼竴琛屾樉绀猴紝鍑忓皯 Composer 鎺т欢鎹㈣鍜屾尋鍘嬨€?
+- 鏂板 `test/composer-quota.test.js`锛屽苟鏇存柊 `test/tablet-layout.test.js`锛岃鐩?Composer chip銆乹uota chip銆佹墜鏈哄竷灞€銆佸钩鏉挎í灞忓竷灞€鍜屽浐瀹氶珮搴︽帶鍒躲€?
+- public service worker 缂撳瓨鍗囩骇鍒?`codex-mobile-shell-v34`銆傚凡瀹夎 PWA 鐨勮澶囬渶瑕佸埛鏂版垨绛夊緟鏂?service worker 婵€娲诲悗锛屾墠鑳芥嬁鍒版柊鐨?Composer CSS/JS銆?
 
-### 2026-05-12 Public 发布说明
+### 2026-05-12 Public 鍙戝竷璇存槑
 
-本次 public 调整 macOS 一键 shared launcher 的自动端口选择逻辑，避免 Codex Mobile Web 在未显式指定端口时落到常见的相邻服务端口 `8797`。在同一台机器上同时部署多个本地 Agent Web 服务时，每个服务必须使用不同监听端口，外层 Tailscale Serve / 反向代理也必须指向对应服务的实际端口。
+鏈 public 璋冩暣 macOS 涓€閿?shared launcher 鐨勮嚜鍔ㄧ鍙ｉ€夋嫨閫昏緫锛岄伩鍏?Codex Mobile Web 鍦ㄦ湭鏄惧紡鎸囧畾绔彛鏃惰惤鍒板父瑙佺殑鐩搁偦鏈嶅姟绔彛 `8797`銆傚湪鍚屼竴鍙版満鍣ㄤ笂鍚屾椂閮ㄧ讲澶氫釜鏈湴 Agent Web 鏈嶅姟鏃讹紝姣忎釜鏈嶅姟蹇呴』浣跨敤涓嶅悓鐩戝惉绔彛锛屽灞?Tailscale Serve / 鍙嶅悜浠ｇ悊涔熷繀椤绘寚鍚戝搴旀湇鍔＄殑瀹為檯绔彛銆?
 
-- `start-codex-shared-mobile-macos.sh` 新增默认保留端口列表，默认值为 `8797`。自动端口模式仍从 `8789` 到 `8899` 里选择第一个可用端口，但会跳过保留端口。
-- 新增 `CODEX_MOBILE_RESERVED_PORTS` 环境变量、`--reserved-ports <csv>` 参数和 `--no-reserved-ports` 开关。部署者可以按实际环境增加保留端口，例如 `CODEX_MOBILE_RESERVED_PORTS=8797,8787`；如果确实要允许所有端口参与自动选择，可以显式关闭保留列表。
-- 如果用户显式传入 `--port 8797`，脚本会直接报错说明该端口被保留，而不是继续启动到可能与其他服务混淆的目标端口。
-- Windows 默认启动脚本和 Node 服务默认端口仍是 `8787`。本次只改变 macOS 一键 shared launcher 的自动端口选择策略，不改变已有手动指定端口的部署方式。
-- 部署后需要同时检查两层端口：本地监听端口用 `lsof` / `netstat` / `Get-NetTCPConnection` 确认；Tailscale Serve 或其他反向代理的 target 必须指向 Codex 的实际端口，例如 `127.0.0.1:8787` 或脚本打印出的自动端口。
+- `start-codex-shared-mobile-macos.sh` 鏂板榛樿淇濈暀绔彛鍒楄〃锛岄粯璁ゅ€间负 `8797`銆傝嚜鍔ㄧ鍙ｆā寮忎粛浠?`8789` 鍒?`8899` 閲岄€夋嫨绗竴涓彲鐢ㄧ鍙ｏ紝浣嗕細璺宠繃淇濈暀绔彛銆?
+- 鏂板 `CODEX_MOBILE_RESERVED_PORTS` 鐜鍙橀噺銆乣--reserved-ports <csv>` 鍙傛暟鍜?`--no-reserved-ports` 寮€鍏炽€傞儴缃茶€呭彲浠ユ寜瀹為檯鐜澧炲姞淇濈暀绔彛锛屼緥濡?`CODEX_MOBILE_RESERVED_PORTS=8797,8787`锛涘鏋滅‘瀹炶鍏佽鎵€鏈夌鍙ｅ弬涓庤嚜鍔ㄩ€夋嫨锛屽彲浠ユ樉寮忓叧闂繚鐣欏垪琛ㄣ€?
+- 濡傛灉鐢ㄦ埛鏄惧紡浼犲叆 `--port 8797`锛岃剼鏈細鐩存帴鎶ラ敊璇存槑璇ョ鍙ｈ淇濈暀锛岃€屼笉鏄户缁惎鍔ㄥ埌鍙兘涓庡叾浠栨湇鍔℃贩娣嗙殑鐩爣绔彛銆?
+- Windows 榛樿鍚姩鑴氭湰鍜?Node 鏈嶅姟榛樿绔彛浠嶆槸 `8787`銆傛湰娆″彧鏀瑰彉 macOS 涓€閿?shared launcher 鐨勮嚜鍔ㄧ鍙ｉ€夋嫨绛栫暐锛屼笉鏀瑰彉宸叉湁鎵嬪姩鎸囧畾绔彛鐨勯儴缃叉柟寮忋€?
+- 閮ㄧ讲鍚庨渶瑕佸悓鏃舵鏌ヤ袱灞傜鍙ｏ細鏈湴鐩戝惉绔彛鐢?`lsof` / `netstat` / `Get-NetTCPConnection` 纭锛汿ailscale Serve 鎴栧叾浠栧弽鍚戜唬鐞嗙殑 target 蹇呴』鎸囧悜 Codex 鐨勫疄闄呯鍙ｏ紝渚嬪 `127.0.0.1:8787` 鎴栬剼鏈墦鍗板嚭鐨勮嚜鍔ㄧ鍙ｃ€?
 
-本次 public 同步还加入了移动端禁用页面缩放的行为，避免 iOS/PWA 或移动浏览器因为双击、捏合手势把整个应用页面放大，导致 Composer、顶部栏和线程内容错位。阅读尺寸应通过应用内字体大小设置调整，而不是依赖浏览器页面缩放。
+鏈 public 鍚屾杩樺姞鍏ヤ簡绉诲姩绔鐢ㄩ〉闈㈢缉鏀剧殑琛屼负锛岄伩鍏?iOS/PWA 鎴栫Щ鍔ㄦ祻瑙堝櫒鍥犱负鍙屽嚮銆佹崗鍚堟墜鍔挎妸鏁翠釜搴旂敤椤甸潰鏀惧ぇ锛屽鑷?Composer銆侀《閮ㄦ爮鍜岀嚎绋嬪唴瀹归敊浣嶃€傞槄璇诲昂瀵稿簲閫氳繃搴旂敤鍐呭瓧浣撳ぇ灏忚缃皟鏁达紝鑰屼笉鏄緷璧栨祻瑙堝櫒椤甸潰缂╂斁銆?
 
-- `public/index.html` 的 viewport 锁定为 `minimum-scale=1`、`maximum-scale=1`、`user-scalable=no`，并保留 `viewport-fit=cover` 以继续适配 iOS 安全区。
-- 页面最早期脚本会拦截 WebKit 的 `gesturestart` / `gesturechange` / `gestureend`、`dblclick` 和短时间双击 `touchend`，用于覆盖 iOS Home Screen / Safari 中 viewport 规则不完全生效的情况。
-- `public/styles.css` 在根页面上设置 `touch-action: pan-x pan-y`，保留正常上下滚动、左右滑菜单/线程手势，但不允许浏览器把手势解释成页面缩放。
-- `public/sw.js` 的 PWA shell cache 升级到 `codex-mobile-shell-v35`。已经安装到主屏幕或命中旧缓存的客户端需要刷新一次、关闭重开，或等待新的 service worker 激活后，才能拿到禁用缩放的 HTML/CSS/JS。
-- 新增 `test/mobile-viewport.test.js`，覆盖 viewport 锁定、早期手势拦截、根 touch-action 以及 service worker cache 版本，避免后续 public/private 同步时丢失这类移动端约束。
-- Public 包版本升到 `0.1.3`，方便已经部署的实例通过版本号和更新提示确认本次端口保留与禁用页面缩放发布已经生效。
+- `public/index.html` 鐨?viewport 閿佸畾涓?`minimum-scale=1`銆乣maximum-scale=1`銆乣user-scalable=no`锛屽苟淇濈暀 `viewport-fit=cover` 浠ョ户缁€傞厤 iOS 瀹夊叏鍖恒€?
+- 椤甸潰鏈€鏃╂湡鑴氭湰浼氭嫤鎴?WebKit 鐨?`gesturestart` / `gesturechange` / `gestureend`銆乣dblclick` 鍜岀煭鏃堕棿鍙屽嚮 `touchend`锛岀敤浜庤鐩?iOS Home Screen / Safari 涓?viewport 瑙勫垯涓嶅畬鍏ㄧ敓鏁堢殑鎯呭喌銆?
+- `public/styles.css` 鍦ㄦ牴椤甸潰涓婅缃?`touch-action: pan-x pan-y`锛屼繚鐣欐甯镐笂涓嬫粴鍔ㄣ€佸乏鍙虫粦鑿滃崟/绾跨▼鎵嬪娍锛屼絾涓嶅厑璁告祻瑙堝櫒鎶婃墜鍔胯В閲婃垚椤甸潰缂╂斁銆?
+- `public/sw.js` 鐨?PWA shell cache 鍗囩骇鍒?`codex-mobile-shell-v35`銆傚凡缁忓畨瑁呭埌涓诲睆骞曟垨鍛戒腑鏃х紦瀛樼殑瀹㈡埛绔渶瑕佸埛鏂颁竴娆°€佸叧闂噸寮€锛屾垨绛夊緟鏂扮殑 service worker 婵€娲诲悗锛屾墠鑳芥嬁鍒扮鐢ㄧ缉鏀剧殑 HTML/CSS/JS銆?
+- 鏂板 `test/mobile-viewport.test.js`锛岃鐩?viewport 閿佸畾銆佹棭鏈熸墜鍔挎嫤鎴€佹牴 touch-action 浠ュ強 service worker cache 鐗堟湰锛岄伩鍏嶅悗缁?public/private 鍚屾鏃朵涪澶辫繖绫荤Щ鍔ㄧ绾︽潫銆?
+- Public 鍖呯増鏈崌鍒?`0.1.3`锛屾柟渚垮凡缁忛儴缃茬殑瀹炰緥閫氳繃鐗堟湰鍙峰拰鏇存柊鎻愮ず纭鏈绔彛淇濈暀涓庣鐢ㄩ〉闈㈢缉鏀惧彂甯冨凡缁忕敓鏁堛€?
 
-本次 public 追加澄清自更新完成后的重启行为。实际更新流程已经能完成 fast-forward 并退出旧 Node 服务；如果部署方式没有外部监督进程，页面会断开连接并停在“已更新但服务未重新启动”的状态，需要在部署机手动执行原来的启动命令。
+鏈 public 杩藉姞婢勬竻鑷洿鏂板畬鎴愬悗鐨勯噸鍚涓恒€傚疄闄呮洿鏂版祦绋嬪凡缁忚兘瀹屾垚 fast-forward 骞堕€€鍑烘棫 Node 鏈嶅姟锛涘鏋滈儴缃叉柟寮忔病鏈夊閮ㄧ洃鐫ｈ繘绋嬶紝椤甸潰浼氭柇寮€杩炴帴骞跺仠鍦ㄢ€滃凡鏇存柊浣嗘湇鍔℃湭閲嶆柊鍚姩鈥濈殑鐘舵€侊紝闇€瑕佸湪閮ㄧ讲鏈烘墜鍔ㄦ墽琛屽師鏉ョ殑鍚姩鍛戒护銆?
 
-- 自更新可用提示不再简单写成“点击后拉取并重启”，而是说明更新后服务会退出，并依赖 Windows 启动任务、windowless supervisor 或 macOS shared launcher 拉起。
-- 点击更新前的确认框增加手动部署说明：`node server.js`、`npm start` 或一次性 shell 启动没有自动重启能力，更新成功后需要人工重启。
-- 更新已应用后的版本 pill 文案从“重启中…”调整为“等待重启…”，避免误导用户以为当前 Node 进程自己还在完成重启。
-- 连接状态会在更新成功后提示“如连接断开且未自动恢复，请在部署机手动重启”，对应用户在另一台部署机上观察到的实际现象。
-- 新增 `test/app-update.test.js`，覆盖前端提示和 README 中关于 supervisor/manual restart 的说明，避免后续同步时退回含糊文案。
-- Public 包版本升到 `0.1.4`，便于已部署实例通过版本号确认本次自更新提示修正已生效。
+- 鑷洿鏂板彲鐢ㄦ彁绀轰笉鍐嶇畝鍗曞啓鎴愨€滅偣鍑诲悗鎷夊彇骞堕噸鍚€濓紝鑰屾槸璇存槑鏇存柊鍚庢湇鍔′細閫€鍑猴紝骞朵緷璧?Windows 鍚姩浠诲姟銆亀indowless supervisor 鎴?macOS shared launcher 鎷夎捣銆?
+- 鐐瑰嚮鏇存柊鍓嶇殑纭妗嗗鍔犳墜鍔ㄩ儴缃茶鏄庯細`node server.js`銆乣npm start` 鎴栦竴娆℃€?shell 鍚姩娌℃湁鑷姩閲嶅惎鑳藉姏锛屾洿鏂版垚鍔熷悗闇€瑕佷汉宸ラ噸鍚€?
+- 鏇存柊宸插簲鐢ㄥ悗鐨勭増鏈?pill 鏂囨浠庘€滈噸鍚腑鈥︹€濊皟鏁翠负鈥滅瓑寰呴噸鍚€︹€濓紝閬垮厤璇鐢ㄦ埛浠ヤ负褰撳墠 Node 杩涚▼鑷繁杩樺湪瀹屾垚閲嶅惎銆?
+- 杩炴帴鐘舵€佷細鍦ㄦ洿鏂版垚鍔熷悗鎻愮ず鈥滃杩炴帴鏂紑涓旀湭鑷姩鎭㈠锛岃鍦ㄩ儴缃叉満鎵嬪姩閲嶅惎鈥濓紝瀵瑰簲鐢ㄦ埛鍦ㄥ彟涓€鍙伴儴缃叉満涓婅瀵熷埌鐨勫疄闄呯幇璞°€?
+- 鏂板 `test/app-update.test.js`锛岃鐩栧墠绔彁绀哄拰 README 涓叧浜?supervisor/manual restart 鐨勮鏄庯紝閬垮厤鍚庣画鍚屾鏃堕€€鍥炲惈绯婃枃妗堛€?
+- Public 鍖呯増鏈崌鍒?`0.1.4`锛屼究浜庡凡閮ㄧ讲瀹炰緥閫氳繃鐗堟湰鍙风‘璁ゆ湰娆¤嚜鏇存柊鎻愮ず淇宸茬敓鏁堛€?
 
-### 2026-05-14 Public 发布说明
+### 2026-05-14 Public 鍙戝竷璇存槑
 
-本次 public 发布同步两项移动端显示修复，重点是让公开部署在手机大字体和协作 Agent 场景下保持可读、可操作。
+鏈 public 鍙戝竷鍚屾涓ら」绉诲姩绔樉绀轰慨澶嶏紝閲嶇偣鏄鍏紑閮ㄧ讲鍦ㄦ墜鏈哄ぇ瀛椾綋鍜屽崗浣?Agent 鍦烘櫙涓嬩繚鎸佸彲璇汇€佸彲鎿嶄綔銆?
 
-- 新增 `collabAgentToolCall` 的专门渲染。过去这类协作 Agent 调用会按未知项目直接展开完整 JSON，手机屏幕上会出现很长的工具调用结构；现在会显示为紧凑的“协作 Agent”卡片，优先展示工具名、状态、Agent、线程和任务摘要。
-- 原始 JSON 没有丢弃。需要排查时，可以展开卡片里的“原始 JSON”详情并复制完整内容；正常阅读时默认折叠，避免阻断对话流。
-- 手机端 Composer 的额度卡片做了轻量布局修正。四个运行时卡片仍保持接近等宽，只给右侧额度卡片增加少量宽度，并压缩额度内部间距，解决大字体下周额度百分号被截断的问题。
-- 额度详情面板和现有 5 小时 / 周额度数据来源不变；本次只调整窄屏摘要显示，不改变后端限额解析、模型限额分组或发送逻辑。
-- Public service worker 缓存升级到 `codex-mobile-shell-v42`。已经安装到主屏幕的 PWA 可能需要刷新、关闭重开，或等待新 service worker 激活后，才能拿到新的 CSS/JS。
-- Public 包版本升级到 `0.1.5`，便于部署者通过版本号和自更新提示确认本次前端显示修复已经生效。
+- 鏂板 `collabAgentToolCall` 鐨勪笓闂ㄦ覆鏌撱€傝繃鍘昏繖绫诲崗浣?Agent 璋冪敤浼氭寜鏈煡椤圭洰鐩存帴灞曞紑瀹屾暣 JSON锛屾墜鏈哄睆骞曚笂浼氬嚭鐜板緢闀跨殑宸ュ叿璋冪敤缁撴瀯锛涚幇鍦ㄤ細鏄剧ず涓虹揣鍑戠殑鈥滃崗浣?Agent鈥濆崱鐗囷紝浼樺厛灞曠ず宸ュ叿鍚嶃€佺姸鎬併€丄gent銆佺嚎绋嬪拰浠诲姟鎽樿銆?
+- 鍘熷 JSON 娌℃湁涓㈠純銆傞渶瑕佹帓鏌ユ椂锛屽彲浠ュ睍寮€鍗＄墖閲岀殑鈥滃師濮?JSON鈥濊鎯呭苟澶嶅埗瀹屾暣鍐呭锛涙甯搁槄璇绘椂榛樿鎶樺彔锛岄伩鍏嶉樆鏂璇濇祦銆?
+- 鎵嬫満绔?Composer 鐨勯搴﹀崱鐗囧仛浜嗚交閲忓竷灞€淇銆傚洓涓繍琛屾椂鍗＄墖浠嶄繚鎸佹帴杩戠瓑瀹斤紝鍙粰鍙充晶棰濆害鍗＄墖澧炲姞灏戦噺瀹藉害锛屽苟鍘嬬缉棰濆害鍐呴儴闂磋窛锛岃В鍐冲ぇ瀛椾綋涓嬪懆棰濆害鐧惧垎鍙疯鎴柇鐨勯棶棰樸€?
+- 棰濆害璇︽儏闈㈡澘鍜岀幇鏈?5 灏忔椂 / 鍛ㄩ搴︽暟鎹潵婧愪笉鍙橈紱鏈鍙皟鏁寸獎灞忔憳瑕佹樉绀猴紝涓嶆敼鍙樺悗绔檺棰濊В鏋愩€佹ā鍨嬮檺棰濆垎缁勬垨鍙戦€侀€昏緫銆?
+- Public service worker 缂撳瓨鍗囩骇鍒?`codex-mobile-shell-v42`銆傚凡缁忓畨瑁呭埌涓诲睆骞曠殑 PWA 鍙兘闇€瑕佸埛鏂般€佸叧闂噸寮€锛屾垨绛夊緟鏂?service worker 婵€娲诲悗锛屾墠鑳芥嬁鍒版柊鐨?CSS/JS銆?
+- Public 鍖呯増鏈崌绾у埌 `0.1.5`锛屼究浜庨儴缃茶€呴€氳繃鐗堟湰鍙峰拰鑷洿鏂版彁绀虹‘璁ゆ湰娆″墠绔樉绀轰慨澶嶅凡缁忕敓鏁堛€?
 
-### 2026-05-14 Public 发布说明（续）
+### 2026-05-14 Public 鍙戝竷璇存槑锛堢画锛?
 
-本次 public 发布继续同步移动端对话阅读体验修复，重点处理长 turn 结束后难以回到回复内容、以及 live 输出期间用户手动滚动会被自动贴底覆盖的问题。
+鏈 public 鍙戝竷缁х画鍚屾绉诲姩绔璇濋槄璇讳綋楠屼慨澶嶏紝閲嶇偣澶勭悊闀?turn 缁撴潫鍚庨毦浠ュ洖鍒板洖澶嶅唴瀹广€佷互鍙?live 杈撳嚭鏈熼棿鐢ㄦ埛鎵嬪姩婊氬姩浼氳鑷姩璐村簳瑕嗙洊鐨勯棶棰樸€?
 
-- 新增“回到本轮回复”的向上浮动按钮。它只在当前线程最近一轮刚完成、页面已经在底部附近、且本轮最后一条 Codex 回复位于可视区上方时出现；点击后会定位到本轮最后一条 `agentMessage`，方便从底部回到总结/回复内容。
-- 保留原有“回到底部”的向下按钮。不在底部时仍显示向下按钮；用户点击后会回到底部，并恢复当前 turn 的自动贴底行为。
-- live 输出期间新增手动滚动识别。用户在对话区 touch、pointer 或滚轮滚动后，如果当前 turn 仍在输出，后续增量不会继续强制滚到底部；这能保留用户正在查看的回执位置。用户自己回到底部或点击向下按钮后，自动贴底恢复。
-- 手机端额度摘要继续保留 5 小时额度和周额度之间的紧凑分割点，并维持上一版的窄屏宽度修正，避免大字体下周额度百分号被截断。
-- Public service worker 缓存升级到 `codex-mobile-shell-v43`。已经安装到主屏幕的 PWA 需要刷新、关闭重开，或等待新的 service worker 激活后，才能拿到新的滚动控制脚本和样式。
-- Public 包版本升级到 `0.1.6`，便于部署者通过版本号和自更新提示确认本次移动端滚动行为修复已经生效。
+- 鏂板鈥滃洖鍒版湰杞洖澶嶁€濈殑鍚戜笂娴姩鎸夐挳銆傚畠鍙湪褰撳墠绾跨▼鏈€杩戜竴杞垰瀹屾垚銆侀〉闈㈠凡缁忓湪搴曢儴闄勮繎銆佷笖鏈疆鏈€鍚庝竴鏉?Codex 鍥炲浣嶄簬鍙鍖轰笂鏂规椂鍑虹幇锛涚偣鍑诲悗浼氬畾浣嶅埌鏈疆鏈€鍚庝竴鏉?`agentMessage`锛屾柟渚夸粠搴曢儴鍥炲埌鎬荤粨/鍥炲鍐呭銆?
+- 淇濈暀鍘熸湁鈥滃洖鍒板簳閮ㄢ€濈殑鍚戜笅鎸夐挳銆備笉鍦ㄥ簳閮ㄦ椂浠嶆樉绀哄悜涓嬫寜閽紱鐢ㄦ埛鐐瑰嚮鍚庝細鍥炲埌搴曢儴锛屽苟鎭㈠褰撳墠 turn 鐨勮嚜鍔ㄨ创搴曡涓恒€?
+- live 杈撳嚭鏈熼棿鏂板鎵嬪姩婊氬姩璇嗗埆銆傜敤鎴峰湪瀵硅瘽鍖?touch銆乸ointer 鎴栨粴杞粴鍔ㄥ悗锛屽鏋滃綋鍓?turn 浠嶅湪杈撳嚭锛屽悗缁閲忎笉浼氱户缁己鍒舵粴鍒板簳閮紱杩欒兘淇濈暀鐢ㄦ埛姝ｅ湪鏌ョ湅鐨勫洖鎵т綅缃€傜敤鎴疯嚜宸卞洖鍒板簳閮ㄦ垨鐐瑰嚮鍚戜笅鎸夐挳鍚庯紝鑷姩璐村簳鎭㈠銆?
+- 鎵嬫満绔搴︽憳瑕佺户缁繚鐣?5 灏忔椂棰濆害鍜屽懆棰濆害涔嬮棿鐨勭揣鍑戝垎鍓茬偣锛屽苟缁存寔涓婁竴鐗堢殑绐勫睆瀹藉害淇锛岄伩鍏嶅ぇ瀛椾綋涓嬪懆棰濆害鐧惧垎鍙疯鎴柇銆?
+- Public service worker 缂撳瓨鍗囩骇鍒?`codex-mobile-shell-v43`銆傚凡缁忓畨瑁呭埌涓诲睆骞曠殑 PWA 闇€瑕佸埛鏂般€佸叧闂噸寮€锛屾垨绛夊緟鏂扮殑 service worker 婵€娲诲悗锛屾墠鑳芥嬁鍒版柊鐨勬粴鍔ㄦ帶鍒惰剼鏈拰鏍峰紡銆?
+- Public 鍖呯増鏈崌绾у埌 `0.1.6`锛屼究浜庨儴缃茶€呴€氳繃鐗堟湰鍙峰拰鑷洿鏂版彁绀虹‘璁ゆ湰娆＄Щ鍔ㄧ婊氬姩琛屼负淇宸茬粡鐢熸晥銆?
 
-### 2026-05-14 Public 发布说明（续二）
+### 2026-05-14 Public 鍙戝竷璇存槑锛堢画浜岋級
 
-本次 public 发布调整“回到本轮回复”的触发逻辑。上一版按钮会根据最近完成的 turn 自动出现，后台线程刚完成后切换进去也可能出现；这与实际阅读动作不完全一致。本版改为只在用户主动向上滚动当前对话区后出现，表示用户明确想从底部回看本轮回答内容。
+鏈 public 鍙戝竷璋冩暣鈥滃洖鍒版湰杞洖澶嶁€濈殑瑙﹀彂閫昏緫銆備笂涓€鐗堟寜閽細鏍规嵁鏈€杩戝畬鎴愮殑 turn 鑷姩鍑虹幇锛屽悗鍙扮嚎绋嬪垰瀹屾垚鍚庡垏鎹㈣繘鍘讳篃鍙兘鍑虹幇锛涜繖涓庡疄闄呴槄璇诲姩浣滀笉瀹屽叏涓€鑷淬€傛湰鐗堟敼涓哄彧鍦ㄧ敤鎴蜂富鍔ㄥ悜涓婃粴鍔ㄥ綋鍓嶅璇濆尯鍚庡嚭鐜帮紝琛ㄧず鐢ㄦ埛鏄庣‘鎯充粠搴曢儴鍥炵湅鏈疆鍥炵瓟鍐呭銆?
 
-- “回到本轮回复”按钮不再因为线程刚完成、线程未读或切换到后台完成线程而自动显示。进入线程后如果没有手动向上滚动，页面只保留正常的底部阅读状态。
-- 用户在当前 live turn 或最近完成的最新 turn 中手动向上滚动时，前端会记录本轮回答锚点，然后显示向上浮动按钮。点击后定位到本轮第一条 `agentMessage`，也就是本次回答的起始位置；如果没有 `agentMessage`，再回退到本轮第一个非用户、非 live-operation 项。
-- 按钮仍然限制在近期上下文内：当前正在输出的 turn 可以触发；已完成 turn 只在现有 10 分钟窗口内触发，避免很久以前的旧会话随便上滑也出现本轮跳转提示。
-- “回到底部”向下按钮和“回到本轮回复”向上按钮现在可以同时存在。向上按钮在样式上向左错开，避免两个浮动按钮重叠；点击向下按钮会清掉本轮回复跳转状态。
-- live 输出期间的手动滚动暂停自动贴底行为继续保留。本次只是调整向上跳转按钮的显示条件和跳转目标，不改变发送、线程读取、额度显示或后端 app-server/mux 行为。
-- Public service worker 缓存升级到 `codex-mobile-shell-v44`。已经安装到主屏幕的 PWA 需要刷新、关闭重开，或等待新的 service worker 激活后，才能拿到新的滚动按钮脚本和样式。
-- Public 包版本升级到 `0.1.7`，便于部署者通过版本号和自更新提示确认本次滚动按钮逻辑修正已经生效。
+- 鈥滃洖鍒版湰杞洖澶嶁€濇寜閽笉鍐嶅洜涓虹嚎绋嬪垰瀹屾垚銆佺嚎绋嬫湭璇绘垨鍒囨崲鍒板悗鍙板畬鎴愮嚎绋嬭€岃嚜鍔ㄦ樉绀恒€傝繘鍏ョ嚎绋嬪悗濡傛灉娌℃湁鎵嬪姩鍚戜笂婊氬姩锛岄〉闈㈠彧淇濈暀姝ｅ父鐨勫簳閮ㄩ槄璇荤姸鎬併€?
+- 鐢ㄦ埛鍦ㄥ綋鍓?live turn 鎴栨渶杩戝畬鎴愮殑鏈€鏂?turn 涓墜鍔ㄥ悜涓婃粴鍔ㄦ椂锛屽墠绔細璁板綍鏈疆鍥炵瓟閿氱偣锛岀劧鍚庢樉绀哄悜涓婃诞鍔ㄦ寜閽€傜偣鍑诲悗瀹氫綅鍒版湰杞涓€鏉?`agentMessage`锛屼篃灏辨槸鏈鍥炵瓟鐨勮捣濮嬩綅缃紱濡傛灉娌℃湁 `agentMessage`锛屽啀鍥為€€鍒版湰杞涓€涓潪鐢ㄦ埛銆侀潪 live-operation 椤广€?
+- 鎸夐挳浠嶇劧闄愬埗鍦ㄨ繎鏈熶笂涓嬫枃鍐咃細褰撳墠姝ｅ湪杈撳嚭鐨?turn 鍙互瑙﹀彂锛涘凡瀹屾垚 turn 鍙湪鐜版湁 10 鍒嗛挓绐楀彛鍐呰Е鍙戯紝閬垮厤寰堜箙浠ュ墠鐨勬棫浼氳瘽闅忎究涓婃粦涔熷嚭鐜版湰杞烦杞彁绀恒€?
+- 鈥滃洖鍒板簳閮ㄢ€濆悜涓嬫寜閽拰鈥滃洖鍒版湰杞洖澶嶁€濆悜涓婃寜閽幇鍦ㄥ彲浠ュ悓鏃跺瓨鍦ㄣ€傚悜涓婃寜閽湪鏍峰紡涓婂悜宸﹂敊寮€锛岄伩鍏嶄袱涓诞鍔ㄦ寜閽噸鍙狅紱鐐瑰嚮鍚戜笅鎸夐挳浼氭竻鎺夋湰杞洖澶嶈烦杞姸鎬併€?
+- live 杈撳嚭鏈熼棿鐨勬墜鍔ㄦ粴鍔ㄦ殏鍋滆嚜鍔ㄨ创搴曡涓虹户缁繚鐣欍€傛湰娆″彧鏄皟鏁村悜涓婅烦杞寜閽殑鏄剧ず鏉′欢鍜岃烦杞洰鏍囷紝涓嶆敼鍙樺彂閫併€佺嚎绋嬭鍙栥€侀搴︽樉绀烘垨鍚庣 app-server/mux 琛屼负銆?
+- Public service worker 缂撳瓨鍗囩骇鍒?`codex-mobile-shell-v44`銆傚凡缁忓畨瑁呭埌涓诲睆骞曠殑 PWA 闇€瑕佸埛鏂般€佸叧闂噸寮€锛屾垨绛夊緟鏂扮殑 service worker 婵€娲诲悗锛屾墠鑳芥嬁鍒版柊鐨勬粴鍔ㄦ寜閽剼鏈拰鏍峰紡銆?
+- Public 鍖呯増鏈崌绾у埌 `0.1.7`锛屼究浜庨儴缃茶€呴€氳繃鐗堟湰鍙峰拰鑷洿鏂版彁绀虹‘璁ゆ湰娆℃粴鍔ㄦ寜閽€昏緫淇宸茬粡鐢熸晥銆?
 
-### 2026-05-14 Public 发布说明（续三）
+### 2026-05-14 Public 鍙戝竷璇存槑锛堢画涓夛級
 
-本次 public 发布集成两个公开 PR：`#31 刷新线程详情标题来源` 和 `#32 隐藏不可用的推送入口`。目标是减少移动端列表/详情显示滞后，并降低普通 HTTP 局域网部署时的通知入口噪音。
+鏈 public 鍙戝竷闆嗘垚涓や釜鍏紑 PR锛歚#31 鍒锋柊绾跨▼璇︽儏鏍囬鏉ユ簮` 鍜?`#32 闅愯棌涓嶅彲鐢ㄧ殑鎺ㄩ€佸叆鍙銆傜洰鏍囨槸鍑忓皯绉诲姩绔垪琛?璇︽儏鏄剧ず婊炲悗锛屽苟闄嶄綆鏅€?HTTP 灞€鍩熺綉閮ㄧ讲鏃剁殑閫氱煡鍏ュ彛鍣煶銆?
 
-- 线程详情读取现在会在已有 `state_5.sqlite` 或刚创建线程缓存摘要时，再尝试从 app-server 的 `thread/list` display summary 刷新标题、preview、cwd、updatedAt 和 status。这样移动端详情页更容易显示 app-server 当前标题，而不是停留在本地旧摘要。
-- 这次刷新只合并展示字段，不覆盖 model、reasoning、sandbox、approval 等运行时字段。运行时继承和发送参数仍以本地状态/线程上下文为准，避免标题刷新影响后续 turn 的模型、推理等级或权限设置。
-- 菜单里的 Web Push 通知按钮在不可用场景下会直接隐藏：包括服务端未启用 Push、当前页面不是安全上下文、或浏览器本身不支持 Push。普通局域网 HTTP 使用时不再显示一整行 `HTTPS required` 之类的提示。
-- HTTPS 且浏览器支持 Push 时，通知入口仍保留原有行为：可以启用通知、发送测试通知，或在系统权限拒绝时显示被阻止状态。
-- 新增 `test/thread-title-source.test.js`，覆盖详情页展示字段刷新和运行时字段不混合；`test/mobile-viewport.test.js` 增加不可用 Push 入口隐藏的静态回归测试。
-- Public service worker 缓存升级到 `codex-mobile-shell-v45`。已经安装到主屏幕的 PWA 需要刷新、关闭重开，或等待新的 service worker 激活后，才能拿到本次前端显示变化。
-- Public 包版本升级到 `0.1.8`，便于部署者通过版本号和自更新提示确认本次 PR 集成已经生效。
+- 绾跨▼璇︽儏璇诲彇鐜板湪浼氬湪宸叉湁 `state_5.sqlite` 鎴栧垰鍒涘缓绾跨▼缂撳瓨鎽樿鏃讹紝鍐嶅皾璇曚粠 app-server 鐨?`thread/list` display summary 鍒锋柊鏍囬銆乸review銆乧wd銆乽pdatedAt 鍜?status銆傝繖鏍风Щ鍔ㄧ璇︽儏椤垫洿瀹规槗鏄剧ず app-server 褰撳墠鏍囬锛岃€屼笉鏄仠鐣欏湪鏈湴鏃ф憳瑕併€?
+- 杩欐鍒锋柊鍙悎骞跺睍绀哄瓧娈碉紝涓嶈鐩?model銆乺easoning銆乻andbox銆乤pproval 绛夎繍琛屾椂瀛楁銆傝繍琛屾椂缁ф壙鍜屽彂閫佸弬鏁颁粛浠ユ湰鍦扮姸鎬?绾跨▼涓婁笅鏂囦负鍑嗭紝閬垮厤鏍囬鍒锋柊褰卞搷鍚庣画 turn 鐨勬ā鍨嬨€佹帹鐞嗙瓑绾ф垨鏉冮檺璁剧疆銆?
+- Public service worker 缂撳瓨鍗囩骇鍒?`codex-mobile-shell-v45`銆傚凡缁忓畨瑁呭埌涓诲睆骞曠殑 PWA 闇€瑕佸埛鏂般€佸叧闂噸寮€锛屾垨绛夊緟鏂扮殑 service worker 婵€娲诲悗锛屾墠鑳芥嬁鍒版湰娆″墠绔樉绀哄彉鍖栥€?
+- Public 鍖呯増鏈崌绾у埌 `0.1.8`锛屼究浜庨儴缃茶€呴€氳繃鐗堟湰鍙峰拰鑷洿鏂版彁绀虹‘璁ゆ湰娆?PR 闆嗘垚宸茬粡鐢熸晥銆?
 
 ## Current Update Notes
 
@@ -581,9 +583,9 @@ This section summarizes the current integration behavior for someone cloning or 
 - Mobile Web renders app-server approval requests as cards in the current thread.
 - Supported approval families include command execution, file change, and permission-profile requests.
 - Each pending card exposes:
-  - `允许一次`
-  - `本会话允许`
-  - `拒绝`
+  - `鍏佽涓€娆
+  - `鏈細璇濆厑璁竊
+  - `鎷掔粷`
 - The approval response goes back through the same shared app-server stream. This avoids creating a separate stream just to answer permissions.
 - Approval cards render inside their associated turn when a `turnId` is available. After the request is answered, the large card collapses to a one-line status instead of remaining as a full card at the bottom of the conversation.
 
@@ -628,17 +630,19 @@ This section summarizes the current integration behavior for someone cloning or 
 - Clicking an available update asks for confirmation and then runs a fast-forward-only update. It refuses to run when the current branch is not the configured branch, the working tree is dirty, or the local branch is ahead/diverged.
 - After a successful fast-forward, the server sends the HTTP response and exits after a short delay. The normal Windows hidden startup wrapper supervises the listener and starts it again from the updated files.
 - Manual starts such as `node server.js`, `npm start`, or a one-shot shell command do not include a supervisor. Those deployments apply the update, exit the old Node process, and then require the operator to manually restart the same service command.
-- The update action only changes tracked repository files. Runtime state under `<repo>/.runtime`, such as `access_key`, uploads, VAPID keys, and subscriptions, remains untracked and is not overwritten.
+- The update action only changes tracked repository files. Runtime state under `<repo>/.runtime`, such as `access_key`, uploads, logs, and local service files, remains untracked and is not overwritten.
 
-中文说明：
+中文说明：需要自动拉起的部署，应通过 Windows 启动任务、windowless supervisor 或 macOS shared launcher 运行。直接手动运行 `node server.js`、`npm start` 或一次性 shell 命令时，自更新会完成文件更新并停止旧服务，但不会凭空创建新的 Node 进程；这时需要在部署机重新执行启动命令。
 
-- 本 public 版本把自更新能力放到侧边栏版本位置。登录后会后台检查当前仓库的 `origin/main` 是否有新提交；有可安全更新的提交时，版本 pill 会显示更新提示。
-- 点击更新提示后会先弹出确认框。确认后只执行 fast-forward 更新，不会执行 reset、强制覆盖或合并冲突处理。
-- 如果本地 public 部署目录有未提交改动、当前分支不是 `main`、本地提交领先远端或与远端分叉，自动更新会拒绝执行并提示原因。这样可以避免覆盖部署者自己的本地修改。
-- 更新成功后，Node 服务会在返回响应后退出；Windows 隐藏启动 supervisor 会重新拉起服务。手动启动场景下，如果没有 supervisor，需要用户按原启动命令重新启动。
-- 需要自动拉起的部署，应通过 Windows 启动任务、windowless supervisor 或 macOS shared launcher 运行。直接手动运行 `node server.js`、`npm start` 或一次性 shell 命令时，自更新会完成文件更新并停止旧服务，但不会凭空创建新的 Node 进程；这时需要在部署机重新执行启动命令。
-- 本次 public 发布把 `package.json` 版本升到 `0.1.1`，高于当前 private 工作区的 `0.1.0`，便于用旧 public clone 测试“发现更新 -> 拉取 -> 重启 -> 版本升高”的完整链路。
-- 本次 public PWA shell cache 同步升到 `codex-mobile-shell-v12`，安装到主屏幕的浏览器在 service worker 激活后会重新加载新的 HTML、CSS 和 JavaScript 资源。
+涓枃璇存槑锛?
+
+- 鏈?public 鐗堟湰鎶婅嚜鏇存柊鑳藉姏鏀惧埌渚ц竟鏍忕増鏈綅缃€傜櫥褰曞悗浼氬悗鍙版鏌ュ綋鍓嶄粨搴撶殑 `origin/main` 鏄惁鏈夋柊鎻愪氦锛涙湁鍙畨鍏ㄦ洿鏂扮殑鎻愪氦鏃讹紝鐗堟湰 pill 浼氭樉绀烘洿鏂版彁绀恒€?
+- 鐐瑰嚮鏇存柊鎻愮ず鍚庝細鍏堝脊鍑虹‘璁ゆ銆傜‘璁ゅ悗鍙墽琛?fast-forward 鏇存柊锛屼笉浼氭墽琛?reset銆佸己鍒惰鐩栨垨鍚堝苟鍐茬獊澶勭悊銆?
+- 濡傛灉鏈湴 public 閮ㄧ讲鐩綍鏈夋湭鎻愪氦鏀瑰姩銆佸綋鍓嶅垎鏀笉鏄?`main`銆佹湰鍦版彁浜ら鍏堣繙绔垨涓庤繙绔垎鍙夛紝鑷姩鏇存柊浼氭嫆缁濇墽琛屽苟鎻愮ず鍘熷洜銆傝繖鏍峰彲浠ラ伩鍏嶈鐩栭儴缃茶€呰嚜宸辩殑鏈湴淇敼銆?
+- 鏇存柊鎴愬姛鍚庯紝Node 鏈嶅姟浼氬湪杩斿洖鍝嶅簲鍚庨€€鍑猴紱Windows 闅愯棌鍚姩 supervisor 浼氶噸鏂版媺璧锋湇鍔°€傛墜鍔ㄥ惎鍔ㄥ満鏅笅锛屽鏋滄病鏈?supervisor锛岄渶瑕佺敤鎴锋寜鍘熷惎鍔ㄥ懡浠ら噸鏂板惎鍔ㄣ€?
+- 闇€瑕佽嚜鍔ㄦ媺璧风殑閮ㄧ讲锛屽簲閫氳繃 Windows 鍚姩浠诲姟銆亀indowless supervisor 鎴?macOS shared launcher 杩愯銆傜洿鎺ユ墜鍔ㄨ繍琛?`node server.js`銆乣npm start` 鎴栦竴娆℃€?shell 鍛戒护鏃讹紝鑷洿鏂颁細瀹屾垚鏂囦欢鏇存柊骞跺仠姝㈡棫鏈嶅姟锛屼絾涓嶄細鍑┖鍒涘缓鏂扮殑 Node 杩涚▼锛涜繖鏃堕渶瑕佸湪閮ㄧ讲鏈洪噸鏂版墽琛屽惎鍔ㄥ懡浠ゃ€?
+- 鏈 public 鍙戝竷鎶?`package.json` 鐗堟湰鍗囧埌 `0.1.1`锛岄珮浜庡綋鍓?private 宸ヤ綔鍖虹殑 `0.1.0`锛屼究浜庣敤鏃?public clone 娴嬭瘯鈥滃彂鐜版洿鏂?-> 鎷夊彇 -> 閲嶅惎 -> 鐗堟湰鍗囬珮鈥濈殑瀹屾暣閾捐矾銆?
+- 鏈 public PWA shell cache 鍚屾鍗囧埌 `codex-mobile-shell-v12`锛屽畨瑁呭埌涓诲睆骞曠殑娴忚鍣ㄥ湪 service worker 婵€娲诲悗浼氶噸鏂板姞杞芥柊鐨?HTML銆丆SS 鍜?JavaScript 璧勬簮銆?
 
 ### Which Restart Is Needed After Changes
 
@@ -688,7 +692,7 @@ The mux must keep stdout clean because stdout is the Desktop app-server protocol
 
 When `CODEX_MUX_KEEP_ALIVE=1`, the mux keeps the real app-server and TCP endpoint alive after the Desktop stdio client disconnects. A later Desktop launch through the same wrapper connects back to the existing mux instead of starting a second app-server.
 
-The mux also proxies app-server requests such as command, file-change, and permission approvals. This allows Mobile Web to display approval cards and answer `允许一次`, `本会话允许`, or `拒绝` without creating a separate app-server stream.
+The mux also proxies app-server requests such as command, file-change, and permission approvals. This allows Mobile Web to display approval cards and answer `鍏佽涓€娆, `鏈細璇濆厑璁竊, or `鎷掔粷` without creating a separate app-server stream.
 
 The mux keeps a bounded notification replay buffer. Mobile Web receives buffered `turn/*`, `item/*`, `thread/*`, and rate-limit notifications after reconnecting, while Desktop notification replay is disabled by default to avoid rolling back Desktop's already-loaded durable thread view. Unresolved approval/server requests are replayed to both Desktop and Mobile Web.
 
@@ -713,6 +717,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start-codex-desktop-sh
 The launcher sets `CODEX_CLI_PATH` only for the Desktop process it starts. It builds `codex-app-server-mux.exe` from `codex-app-server-mux-shim.cs` when needed, because Windows Codex Desktop expects `CODEX_CLI_PATH` to point to a real `.exe`.
 
 By default, the launcher sets `CODEX_MUX_KEEP_ALIVE=1`. If Desktop is fully quit, the mux and real app-server should remain alive so Mobile Web can continue using the same stream. Starting Desktop again through the launcher attaches the new Desktop stdio session to the existing mux.
+
+The shared mux also starts the real app-server with `-c stream_idle_timeout_ms=900000` by default. Override it with `-StreamIdleTimeoutMs`, or pass `0` to skip adding this mux-level config:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start-codex-desktop-shared.ps1 -StreamIdleTimeoutMs 1200000
+```
 
 Because keep-alive deliberately preserves the mux process, normal Desktop restarts do not reload changed mux code. After updating the bridge code, fully quit Desktop and start it once with:
 
@@ -821,6 +831,7 @@ Useful launcher overrides:
 - `--node "$(command -v node)"`
 - `--codex-home "$HOME/.codex"`
 - `--mux-wrapper "$PWD/codex-app-server-mux-macos.sh"`
+- `--stream-idle-timeout-ms 900000`
 
 The launcher sets:
 
@@ -830,6 +841,7 @@ The launcher sets:
 - `CODEX_MUX_CODEX_EXE`
 - `CODEX_MUX_NODE_EXE`
 - `CODEX_MUX_KEEP_ALIVE=1`
+- `CODEX_MUX_STREAM_IDLE_TIMEOUT_MS=900000`
 
 It launches `/Applications/Codex.app/Contents/MacOS/Codex` directly so the environment is inherited.
 
@@ -912,160 +924,57 @@ npm start
 
 This can let Mobile Web connect to the mux endpoint, but it does not by itself make Codex Desktop share that mux.
 
-## Web Push Notifications
+## ntfy Notifications
 
-Web Push is optional. It is intended for phone notifications when a Codex turn finishes.
-
-This project does not provide a shared push gateway, a hosted HTTPS endpoint, or checked-in certificates. Each user runs Mobile Web on their own machine, exposes that local server through HTTPS, and lets the server generate its own local VAPID key pair.
-
-Requirements:
-
-- Open Mobile Web through HTTPS. iOS Safari/PWA push does not work on plain LAN HTTP.
-- On iOS, add the HTTPS Mobile Web page to the Home Screen and open it from the Home Screen icon before enabling notifications.
-- Allow notifications in iOS when prompted.
-- Keep the Web Push runtime files local under `<repo>/.runtime`; do not commit them.
-- No Apple Developer account is required for standards-based Web Push. Apple Push is contacted through the browser's Web Push subscription endpoint.
-- No public HTTP registration step is required. The only public-facing requirement is that the phone opens Mobile Web from a valid HTTPS origin.
-
-Windows local HTTPS example:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\new-local-https-cert.ps1 -RuntimeDir .\.runtime
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start-codex-mobile-web.ps1 -HostAddress 0.0.0.0 -Port 8787 -Https -RequireSharedAppServer
-```
-
-This creates local certificate files under `<repo>\.runtime\https`:
-
-- `codex-mobile-web.pfx`: server certificate used by Node.
-- `codex-mobile-web.pfx.pass`: local passphrase file used by Node.
-- `codex-mobile-local-ca.cer`: public CA certificate to install on the phone as a trusted CA.
-
-After the phone trusts `codex-mobile-local-ca.cer`, open `https://<windows-lan-ip>:8787/` or scan `https://127.0.0.1:8787/connect` from the computer. For startup, install the scheduled task with `-Https`:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-codex-mobile-web-startup.ps1 -Https -RunNow
-```
-
-Current Windows/Tailscale example:
-
-```powershell
-tailscale serve --https=8443 http://127.0.0.1:8787
-```
-
-Then open:
-
-```text
-https://<tailscale-host>.ts.net:8443/
-```
-
-After login, use the `Enable notifications` button in the Mobile Web menu/top controls. After the subscription is created, the same button becomes `Send test notification`.
-
-Notification behavior:
-
-- Test notification title: `Codex Mobile Web`.
-- Turn-completed notification title: `<thread-title>`.
-- Turn-completed notification body: `This turn completed - <local time>`.
-- Bot/webhook notifications show the event type, conversation title, a short detail line, and an optional `Open Mobile Web` link. They do not show the raw thread id as a separate line.
-- Bot/webhook notifications are also sent for actionable approval/input requests such as command approval, file-change approval, permission approval, and user input requests.
-- Turn-completed notifications bind `turn/started` metadata by turn id, then reuse that thread id and title on `turn/completed`. This avoids a completion notification from one shared-thread stream being labeled with another thread's title.
-- Clicking a notification opens Mobile Web and switches to the relevant thread when the thread id is available. The service worker sends a `codex-open-thread` message to an already-open Mobile Web window, so an installed iOS/PWA session does not have to rely on a full browser navigation to change threads.
-- 中文说明：通知 payload 会带目标线程 ID。 如果 Mobile Web 已经打开，service worker 会聚焦现有窗口并把目标线程 ID 发给前端，前端收到后直接保存当前线程并调用线程详情加载接口；如果没有现有窗口，则先打开 `/`，再把目标线程 ID 通过消息传给新窗口。这样点击 Web Push 后应进入对应线程，同时减少移动端 PWA 把 `/?thread=...` 当成另一个启动窗口的机会。
-- 中文说明：任务完成通知的标题直接使用完成任务所在的线程名，正文只显示完成状态和本地时间。服务端会在 `turn/started` 时记录 turn id 对应的线程 id 和标题，在 `turn/completed` 时复用这份绑定，避免一个线程的完成事件被标成另一个线程。
-
-## WeChat / WeCom Webhook Notifications
-
-For completion notifications without HTTPS or browser push permission, configure an outbound webhook. The safest supported WeChat-family option is an official WeCom group robot webhook. Personal WeChat account bots are not recommended because they depend on unofficial login/protocol behavior and can be rate-limited or blocked.
+ntfy is the supported external notification path. Install the ntfy Android app, subscribe to a private topic name, then configure Mobile Web to publish to that topic.
 
 Create `<repo>/.runtime/notify.json`:
 
 ```json
 {
-  "type": "wecom",
-  "webhookUrl": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=REPLACE_WITH_ROBOT_KEY",
-  "baseUrl": "http://192.168.1.100:8787"
+  "type": "ntfy",
+  "ntfyUrl": "https://ntfy.sh/REPLACE_WITH_PRIVATE_TOPIC"
 }
 ```
 
-`baseUrl` is optional. When set, the webhook message includes an `Open Mobile Web` link without embedding the access key.
+For a self-hosted ntfy server, use:
+
+```json
+{
+  "type": "ntfy",
+  "ntfyServer": "https://ntfy.example.com",
+  "ntfyTopic": "REPLACE_WITH_PRIVATE_TOPIC",
+  "ntfyToken": "REPLACE_WITH_ACCESS_TOKEN"
+}
+```
+
+Optional fields:
+
+- `ntfyPriority`: ntfy priority value, such as `default`, `high`, or `urgent`.
+- `ntfyTags`: comma-separated ntfy tags.
+- `ntfyAuthorization`: raw `Authorization` header value, if you do not want to use `ntfyToken`.
+- `ntfyClick`: set to `false` to omit the ntfy `Click` header.
+
+Notification behavior:
+
+- Turn-completed notification title: `<thread-title>`.
+- Turn-completed notification body includes a short completion detail and an `Open Mobile Web` link.
+- ntfy notifications are also sent for actionable approval/input requests such as command approval, file-change approval, permission approval, and user input requests.
+- Permission approval notification title is the requested permission text, such as `请求网络权限`.
+- Turn-completed notifications bind `turn/started` metadata by turn id, then reuse that thread id and title on `turn/completed`.
 
 Test from the computer:
 
 ```powershell
 $key = Get-Content .\.runtime\access_key
-Invoke-RestMethod -Uri http://127.0.0.1:8787/api/notify/test -Method Post -Headers @{"x-codex-mobile-key"=$key} -Body "{}" -ContentType "application/json"
+Invoke-RestMethod -Uri https://127.0.0.1:8787/api/notify/test -Method Post -Headers @{"x-codex-mobile-key"=$key} -Body "{}" -ContentType "application/json" -SkipCertificateCheck
 ```
-
-Webhook config can also be provided through environment variables:
-
-- `CODEX_MOBILE_NOTIFY_WEBHOOK_URL`
-- `CODEX_MOBILE_WECHAT_WEBHOOK_URL`
-- `CODEX_MOBILE_NOTIFY_WEBHOOK_TYPE=wecom`
-- `CODEX_MOBILE_NOTIFY_BASE_URL`
-- `CODEX_MOBILE_NOTIFY_DISABLED=1`
-
-If `type` is omitted, URLs under `qyapi.weixin.qq.com/cgi-bin/webhook/send` are treated as WeCom robot webhooks. Other URLs receive a generic JSON payload.
-
-OpeniLink / iLink Hub personal WeChat bot example:
-
-```json
-{
-  "type": "openilink",
-  "hubUrl": "http://127.0.0.1:3000",
-  "appToken": "REPLACE_WITH_OPENILINK_APP_TOKEN",
-  "toUserId": "wxid_or_openilink_user_id",
-  "contextToken": "REPLACE_WITH_CONTEXT_TOKEN",
-  "baseUrl": "http://192.168.1.100:8787"
-}
-```
-
-This sends `POST <hubUrl>/bot/v1/messages/send` with a bearer token and a text body. iLink-style personal WeChat bots usually need a `contextToken` captured from a recent incoming message/conversation. A simple binding flow is to send a message such as `/bind codex` to the bot, then copy the resulting user id/context token into `.runtime/notify.json`.
-
-Built-in iLink binding page:
-
-```text
-http://127.0.0.1:8787/notify/setup/ilink
-```
-
-The page starts an iLink QR login session, shows the QR code, then waits for a new incoming message from the WeChat account that should receive notifications. You can send any short message to the bot. The page also shows an optional exact bind command such as:
-
-```text
-/bind codex 483921
-```
-
-After the bot login succeeds, send any message, or the displayed bind command, to the bot from the personal WeChat account that should receive Codex notifications. Mobile Web polls iLink `getupdates`, skips the initial backlog, captures the first new incoming message `from_user_id` and `context_token`, and writes the finished config to `<repo>/.runtime/notify.json`.
-
-The direct iLink config produced by the setup page looks like:
-
-```json
-{
-  "type": "openilink",
-  "ilinkBaseUrl": "https://ilinkai.weixin.qq.com",
-  "accountId": "ilink_bot_id",
-  "botToken": "bot_token",
-  "toUserId": "wxid_or_ilink_user_id",
-  "contextToken": "context_token",
-  "baseUrl": "http://192.168.1.100:8787"
-}
-```
-
-The setup page and setup APIs are restricted to local requests from the computer running Mobile Web.
-
-For iLink personal WeChat notifications, Mobile Web sends the notification summary and the Mobile Web URL as separate text messages. The second message contains only the URL so WeChat clients are more likely to render it as a tappable link.
-
-VAPID details:
-
-- VAPID keys are generated automatically and stored in `<repo>/.runtime/web-push-vapid.json`.
-- Subscriptions are stored in `<repo>/.runtime/web-push-subscriptions.json`.
-- `CODEX_MOBILE_PUSH_SUBJECT` can override the VAPID subject.
-- Do not use a `localhost` VAPID subject for Apple Push. Apple can reject it with `BadJwtToken`; the default subject is a non-localhost contact URI.
-- The generated VAPID private key and browser subscription endpoints are local runtime state. They must not be committed to a public repository, pasted into issues, or copied into shared handoff files.
-
 ## Useful Environment Variables
 
 | Variable | Purpose |
 | --- | --- |
 | `CODEX_HOME` | Codex state directory. Defaults to user home `.codex` in `server.js` and `codex-app-server-mux.js`. |
-| `CODEX_MOBILE_RUNTIME_DIR` | Mobile Web runtime directory. Defaults to `<repo>/.runtime`; stores access keys, logs, uploads, push state, npm cache, and mux runtime files. |
+| `CODEX_MOBILE_RUNTIME_DIR` | Mobile Web runtime directory. Defaults to `<repo>/.runtime`; stores access keys, logs, uploads, npm cache, ntfy files, and mux runtime files. |
 | `CODEX_MOBILE_HOST` | Web server bind host. Use `0.0.0.0` for phone access. |
 | `CODEX_MOBILE_PORT` | Web server port, default `8787`. |
 | `CODEX_MOBILE_HTTPS` | Serve Mobile Web over HTTPS when set to `1`, `true`, `yes`, or `on`. |
@@ -1074,16 +983,16 @@ VAPID details:
 | `CODEX_MOBILE_HTTPS_CERT_FILE` | Optional PEM certificate path when not using PFX. |
 | `CODEX_MOBILE_HTTPS_KEY_FILE` | Optional PEM private key path when not using PFX. |
 | `CODEX_MOBILE_HTTPS_CA_CERT_FILE` | Public local CA certificate exposed at `/cert/ca.cer` when present. Defaults to `<repo>/.runtime/https/codex-mobile-local-ca.cer`. |
-| `CODEX_MOBILE_NOTIFY_CONFIG_FILE` | Notification webhook config file. Defaults to `<repo>/.runtime/notify.json`. |
-| `CODEX_MOBILE_NOTIFY_WEBHOOK_URL` | Outbound completion notification webhook URL. |
-| `CODEX_MOBILE_WECHAT_WEBHOOK_URL` | Alias for `CODEX_MOBILE_NOTIFY_WEBHOOK_URL`, useful for WeCom robot webhooks. |
-| `CODEX_MOBILE_NOTIFY_WEBHOOK_TYPE` | Webhook payload type, `wecom` or `generic`. WeCom URLs are auto-detected. |
-| `CODEX_MOBILE_NOTIFY_BASE_URL` | Optional Mobile Web base URL included in webhook messages, without access key. |
-| `CODEX_MOBILE_NOTIFY_DISABLED` | Disable webhook notifications when set to `1`, `true`, `yes`, or `on`. |
-| `CODEX_MOBILE_ILINK_HUB_URL` | OpeniLink/iLink Hub base URL for personal WeChat bot notifications. |
-| `CODEX_MOBILE_ILINK_APP_TOKEN` | OpeniLink/iLink app token used as `Authorization: Bearer <token>`. |
-| `CODEX_MOBILE_ILINK_TO_USER_ID` | Target personal WeChat user id known to the iLink adapter. |
-| `CODEX_MOBILE_ILINK_CONTEXT_TOKEN` | iLink context token for the target conversation. |
+| `CODEX_MOBILE_NOTIFY_CONFIG_FILE` | ntfy notification config file. Defaults to `<repo>/.runtime/notify.json`. |
+| `CODEX_MOBILE_NOTIFY_BASE_URL` | Optional Mobile Web base URL included in ntfy messages, without access key. |
+| `CODEX_MOBILE_NOTIFY_DISABLED` | Disable ntfy notifications when set to `1`, `true`, `yes`, or `on`. |
+| `CODEX_MOBILE_NTFY_URL` | Full ntfy topic URL, for example `https://ntfy.sh/private-topic`. |
+| `CODEX_MOBILE_NTFY_SERVER` | ntfy server base URL used with `CODEX_MOBILE_NTFY_TOPIC`. |
+| `CODEX_MOBILE_NTFY_TOPIC` | ntfy topic name used with `CODEX_MOBILE_NTFY_SERVER`. |
+| `CODEX_MOBILE_NTFY_TOKEN` | Optional ntfy bearer token. |
+| `CODEX_MOBILE_NTFY_AUTHORIZATION` | Optional raw ntfy `Authorization` header value. |
+| `CODEX_MOBILE_NTFY_PRIORITY` | Optional ntfy priority header. |
+| `CODEX_MOBILE_NTFY_TAGS` | Optional comma-separated ntfy tags. |
 | `CODEX_MOBILE_RESERVED_PORTS` | Comma-separated ports skipped by `start-codex-shared-mobile-macos.sh` auto mode, default `8797`. Use this when other local Agent web apps reserve fixed ports. |
 | `CODEX_MOBILE_CODEX_EXE` | Codex CLI executable path/name. |
 | `CODEX_MOBILE_NODE_EXE` | Node.js executable path/name. Windows launchers also accept `-NodeExe`; Node.js `>=22` is required. |
@@ -1118,10 +1027,6 @@ VAPID details:
 | `CODEX_MOBILE_MESSAGE_DEDUPE_WINDOW_MS` | Time window for treating repeated message submissions as the same request, default `90000`. Requests with `clientSubmissionId` are deduped by id; legacy requests without it fall back to content fingerprinting. |
 | `CODEX_MOBILE_MESSAGE_DEDUPE_MAX` | Maximum number of recent message submissions kept in the dedupe cache, default `300`. |
 | `CODEX_MOBILE_MUX_REPLAY_NOTIFICATION_LIMIT` | Maximum buffered mux notifications requested by Mobile Web on reconnect, default `200`; unresolved approval/server requests are still replayed separately. |
-| `CODEX_MOBILE_PUSH_SUBJECT` | VAPID subject used for Web Push. Must be a non-localhost contact URI, for example `mailto:name@example.com` or an HTTPS URL. |
-| `CODEX_MOBILE_PUSH_TTL_SECONDS` | Web Push TTL in seconds, default `3600`. |
-| `CODEX_MOBILE_PUSH_VAPID_FILE` | Custom runtime path for Web Push VAPID keys. |
-| `CODEX_MOBILE_PUSH_SUBSCRIPTIONS_FILE` | Custom runtime path for stored Web Push subscriptions. |
 | `CODEX_MOBILE_MUX_ENDPOINT_FILE` | Custom mux endpoint file path. |
 | `CODEX_MOBILE_APP_SERVER_WS` | External app-server WebSocket endpoint. |
 | `CODEX_MOBILE_APP_SERVER_TCP` | External app-server JSONL TCP endpoint. |
@@ -1134,6 +1039,7 @@ VAPID details:
 | `CODEX_MUX_KEEP_ALIVE` | Keep mux and real app-server alive after Desktop stdio disconnects; Desktop relaunches can attach back to the existing mux. |
 | `CODEX_MUX_ENDPOINT_FILE` | Custom mux endpoint file path. |
 | `CODEX_MUX_CODEX_ARGS` | Override real Codex app-server arguments. When unset, Desktop-supplied arguments are passed through, otherwise the mux falls back to `app-server --analytics-default-enabled`. |
+| `CODEX_MUX_STREAM_IDLE_TIMEOUT_MS` | App-server `stream_idle_timeout_ms` config appended by the mux as `-c stream_idle_timeout_ms=<ms>`, default `900000`; set to `0` to skip adding it. |
 | `CODEX_MUX_REPLAY_BUFFER_LIMIT` | Maximum buffered app-server notifications for Mobile Web reconnect replay, default `1200`. |
 | `CODEX_MUX_REPLAY_BUFFER_MAX_AGE_MS` | Maximum replay-buffer age in milliseconds, default `1800000` (30 minutes). |
 | `CODEX_MUX_REPLAY_DESKTOP_NOTIFICATIONS` | Controls Desktop historical notification replay. Default is enabled (`1`); set to `0` to disable Desktop replay during reconnect diagnostics. |

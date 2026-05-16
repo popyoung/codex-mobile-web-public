@@ -90,11 +90,6 @@ const state = {
   newThreadPermissionMode: "full",
   rateLimits: loadJsonStorage("codexMobileRateLimits", null),
   rateLimitsByModel: loadJsonStorage("codexMobileRateLimitsByModel", {}),
-  pushServerSupported: false,
-  pushSubscribed: false,
-  pushBusy: false,
-  pushError: "",
-  serviceWorkerRegistration: null,
   pendingApprovals: new Map(),
   runningThreadIds: loadStringSetStorage("codexMobileRunningThreadIds"),
   unreadThreadIds: loadStringSetStorage("codexMobileUnreadThreadIds"),
@@ -261,25 +256,13 @@ function createSubmissionId() {
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-function base64UrlToUint8Array(value) {
-  const padding = "=".repeat((4 - (value.length % 4)) % 4);
-  const base64 = `${value}${padding}`.replace(/-/g, "+").replace(/_/g, "/");
-  const raw = window.atob(base64);
-  const out = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i += 1) out[i] = raw.charCodeAt(i);
-  return out;
-}
-
-function pushSubscriptionToJson(subscription) {
-  return typeof subscription.toJSON === "function" ? subscription.toJSON() : subscription;
-}
-
-function pushBrowserAvailable() {
-  return Boolean(state.pushServerSupported
-    && window.isSecureContext
-    && "serviceWorker" in navigator
-    && "PushManager" in window
-    && "Notification" in window);
+function registerAppServiceWorker() {
+  if (!("serviceWorker" in navigator)) return;
+  navigator.serviceWorker.register("/sw.js")
+    .then((registration) => {
+      if (registration && registration.update) registration.update().catch(() => {});
+    })
+    .catch(() => {});
 }
 
 function escapeHtml(value) {
@@ -2432,146 +2415,6 @@ function startUiWatchdog() {
   }, 1000);
 }
 
-function updatePushButton() {
-  const button = $("pushNotifications");
-  if (!button) return;
-  button.classList.remove("hidden", "ready", "error");
-  const hideButton = () => {
-    button.textContent = "";
-    button.disabled = true;
-    button.classList.add("hidden");
-  };
-  if (state.pushBusy) {
-    button.textContent = "Working...";
-    button.disabled = true;
-    return;
-  }
-  if (!state.pushServerSupported) {
-    hideButton();
-    return;
-  }
-  if (!window.isSecureContext) {
-    hideButton();
-    return;
-  }
-  if (!pushBrowserAvailable()) {
-    hideButton();
-    return;
-  }
-  if (Notification.permission === "denied") {
-    button.textContent = "Notifications blocked";
-    button.disabled = true;
-    button.classList.add("error");
-    return;
-  }
-  if (state.pushSubscribed) {
-    button.textContent = "Send test notification";
-    button.disabled = false;
-    button.classList.add("ready");
-    return;
-  }
-  button.textContent = "Enable notifications";
-  button.disabled = false;
-  if (state.pushError) button.classList.add("error");
-}
-
-async function registerPushServiceWorker() {
-  if (state.serviceWorkerRegistration) return state.serviceWorkerRegistration;
-  state.serviceWorkerRegistration = await navigator.serviceWorker.register("/sw.js");
-  if (state.serviceWorkerRegistration && state.serviceWorkerRegistration.update) {
-    state.serviceWorkerRegistration.update().catch(() => {});
-  }
-  return state.serviceWorkerRegistration;
-}
-
-async function syncExistingPushSubscription() {
-  if (!state.key || !pushBrowserAvailable()) return;
-  const registration = await registerPushServiceWorker();
-  const subscription = await registration.pushManager.getSubscription();
-  state.pushSubscribed = Boolean(subscription);
-  if (subscription) {
-    await api("/api/push/subscribe", {
-      method: "POST",
-      body: JSON.stringify({ subscription: pushSubscriptionToJson(subscription) }),
-    });
-  }
-}
-
-async function initializePushControls() {
-  state.pushError = "";
-  updatePushButton();
-  if (!pushBrowserAvailable() || !state.key) return;
-  try {
-    await syncExistingPushSubscription();
-  } catch (err) {
-    state.pushError = err.message || String(err);
-  } finally {
-    updatePushButton();
-  }
-}
-
-async function enablePushNotifications() {
-  if (!pushBrowserAvailable()) return;
-  const permission = Notification.permission === "default"
-    ? await Notification.requestPermission()
-    : Notification.permission;
-  if (permission !== "granted") {
-    state.pushSubscribed = false;
-    state.pushError = permission === "denied" ? "Notifications blocked" : "Notification permission not granted";
-    updatePushButton();
-    return;
-  }
-  const registration = await registerPushServiceWorker();
-  let subscription = await registration.pushManager.getSubscription();
-  if (!subscription) {
-    const key = await api("/api/push/vapid-public-key");
-    subscription = await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: base64UrlToUint8Array(key.publicKey),
-    });
-  }
-  await api("/api/push/subscribe", {
-    method: "POST",
-    body: JSON.stringify({ subscription: pushSubscriptionToJson(subscription) }),
-  });
-  state.pushSubscribed = true;
-  state.pushError = "";
-  $("connectionState").classList.remove("error");
-  $("connectionState").textContent = "Notifications enabled";
-}
-
-async function sendTestPushNotification() {
-  const result = await api("/api/push/test", { method: "POST", body: "{}" });
-  $("connectionState").classList.remove("error");
-  if (result.sent) {
-    $("connectionState").textContent = "Test notification sent";
-    return;
-  }
-  if (result.failed) {
-    const detail = result.lastError && (result.lastError.reason || result.lastError.statusCode)
-      ? `${result.lastError.statusCode || ""} ${result.lastError.reason || ""}`.trim()
-      : "delivery failed";
-    throw new Error(`Test notification failed: ${detail}`);
-  }
-  $("connectionState").textContent = "No push subscription";
-}
-
-async function handlePushButtonClick() {
-  if (state.pushBusy) return;
-  state.pushBusy = true;
-  updatePushButton();
-  try {
-    if (state.pushSubscribed) await sendTestPushNotification();
-    else await enablePushNotifications();
-  } catch (err) {
-    state.pushError = err.message || String(err);
-    showError(err);
-  } finally {
-    state.pushBusy = false;
-    updatePushButton();
-  }
-}
-
 function showLogin(message = "") {
   $("app").classList.add("hidden");
   $("login").classList.remove("hidden");
@@ -2642,10 +2485,6 @@ async function bootstrap() {
   await restoreThreadSelection();
   connectEvents();
   scheduleStartupUpdateCheck();
-  initializePushControls().catch((err) => {
-    state.pushError = err.message || String(err);
-    updatePushButton();
-  });
 }
 
 function threadIdFromUrlValue(value) {
@@ -2695,13 +2534,6 @@ function applyUrlThreadSelection(options = {}) {
     // URL thread selection is best-effort for notification clicks.
   }
   return "";
-}
-
-function handleServiceWorkerMessage(event) {
-  const data = event && event.data ? event.data : {};
-  if (!data || data.type !== "codex-open-thread") return;
-  const threadId = data.threadId || threadIdFromUrlValue(data.url);
-  openExternalThreadSelection(threadId).catch(showError);
 }
 
 function handleLaunchTargetUrl(targetUrl) {
@@ -6480,7 +6312,6 @@ function wireUi() {
   }
   $("newThreadButton").addEventListener("click", enterNewThreadDraft);
   $("refreshThreads").addEventListener("click", () => loadThreads().catch(showError));
-  $("pushNotifications").addEventListener("click", () => handlePushButtonClick().catch(showError));
   if ($("appUpdateStatus")) $("appUpdateStatus").addEventListener("click", () => handleAppUpdateClick().catch(showError));
   const settingsPanel = $("themeSettingsPanel");
   if (settingsPanel) settingsPanel.addEventListener("click", handleFontSizeChoice);
@@ -6665,10 +6496,8 @@ function wireUi() {
   updateViewportVars();
   applyFontSizePreference();
   renderFontSizeControl();
+  registerAppServiceWorker();
   installLaunchQueueHandler();
-  if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.addEventListener("message", handleServiceWorkerMessage);
-  }
   document.addEventListener("visibilitychange", () => {
     postClientEvent("page_visibility", {
       visibilityState: document.visibilityState,
@@ -6737,7 +6566,6 @@ async function start() {
   state.newThreadPermissionMode = normalizePermissionModeValue(state.newThreadPermissionMode)
     || normalizePermissionModeValue(state.permissionModeOptions[0])
     || "full";
-  state.pushServerSupported = Boolean(config.push && config.push.supported);
   state.appUpdateStatus = {
     supported: Boolean(config.update && config.update.enabled),
     version: state.appVersion,
@@ -6747,7 +6575,6 @@ async function start() {
   renderAppUpdateStatus();
   renderComposerSettings();
   rememberRateLimits(config.rateLimits || null, config.rateLimitsByModel || null);
-  updatePushButton();
   if (config.authRequired && connectionKey) {
     try {
       await login(connectionKey);
