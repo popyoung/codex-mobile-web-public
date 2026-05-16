@@ -2495,7 +2495,7 @@ html.visual-recovering body::before {
   --composer-control-height: 44px;
   position: relative;
   display: grid;
-  grid-template-columns: repeat(4, minmax(112px, 160px));
+  grid-template-columns: repeat(5, minmax(92px, 144px));
   justify-content: end;
   align-items: stretch;
   gap: 6px;
@@ -2784,6 +2784,72 @@ html.visual-recovering body::before {
 .composer-runtime-option:focus-visible {
   border-color: var(--accent-strong);
   outline: none;
+}
+
+.git-branch-control.unknown {
+  color: var(--muted);
+}
+
+.git-branch-panel {
+  display: grid;
+  gap: 5px;
+}
+
+.git-branch-panel-title {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 5px 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 750;
+}
+
+.git-branch-refresh {
+  min-height: 28px;
+  padding: 4px 8px;
+  color: var(--text);
+  background: var(--control-bg);
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.git-branch-refresh:hover,
+.git-branch-refresh:focus-visible {
+  border-color: var(--accent-strong);
+  outline: none;
+}
+
+.git-branch-option {
+  display: grid;
+  gap: 3px;
+}
+
+.git-branch-name,
+.git-branch-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-branch-meta {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.git-branch-empty {
+  padding: 14px 10px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.35;
 }
 
 .quota-detail-panel {
@@ -3146,7 +3212,7 @@ html.visual-recovering body::before {
 
   .composer-controls {
     grid-area: controls;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 0.85fr) repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.9fr) repeat(3, minmax(0, 1fr));
     justify-content: stretch;
   }
 
@@ -3228,7 +3294,7 @@ html.visual-recovering body::before {
   .composer-controls {
     grid-area: controls;
     --composer-control-height: 30px;
-    grid-template-columns: minmax(0, 0.98fr) minmax(0, 0.96fr) minmax(0, 0.98fr) minmax(0, 1.08fr);
+    grid-template-columns: minmax(0, 0.98fr) minmax(0, 0.96fr) minmax(0, 0.98fr) minmax(0, 0.9fr) minmax(0, 1.08fr);
     justify-content: stretch;
     gap: 4px;
   }

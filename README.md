@@ -986,6 +986,7 @@ Invoke-RestMethod -Uri https://127.0.0.1:8787/api/notify/test -Method Post -Head
 | `CODEX_MOBILE_NOTIFY_CONFIG_FILE` | ntfy notification config file. Defaults to `<repo>/.runtime/notify.json`. |
 | `CODEX_MOBILE_NOTIFY_BASE_URL` | Optional Mobile Web base URL included in ntfy messages, without access key. |
 | `CODEX_MOBILE_NOTIFY_DISABLED` | Disable ntfy notifications when set to `1`, `true`, `yes`, or `on`. |
+| `CODEX_MOBILE_NOTIFY_RECOVERY_WINDOW_MS` | Recent completed-turn recovery window for missed app-server events. Defaults to 15 minutes. |
 | `CODEX_MOBILE_NTFY_URL` | Full ntfy topic URL, for example `https://ntfy.sh/private-topic`. |
 | `CODEX_MOBILE_NTFY_SERVER` | ntfy server base URL used with `CODEX_MOBILE_NTFY_TOPIC`. |
 | `CODEX_MOBILE_NTFY_TOPIC` | ntfy topic name used with `CODEX_MOBILE_NTFY_SERVER`. |

@@ -48,6 +48,7 @@ const APP_UPDATE_CHECK_TIMEOUT_MS = Math.max(1000, Number(process.env.CODEX_MOBI
 const APP_UPDATE_APPLY_TIMEOUT_MS = Math.max(5000, Number(process.env.CODEX_MOBILE_UPDATE_APPLY_TIMEOUT_MS || "120000"));
 const APP_UPDATE_RESTART_DELAY_MS = Math.max(500, Number(process.env.CODEX_MOBILE_UPDATE_RESTART_DELAY_MS || "1200"));
 const APP_UPDATE_CACHE_MS = Math.max(30_000, Number(process.env.CODEX_MOBILE_UPDATE_CACHE_MS || "900000"));
+const GIT_BRANCH_TIMEOUT_MS = Math.max(1000, Number(process.env.CODEX_MOBILE_GIT_BRANCH_TIMEOUT_MS || "8000"));
 const DISABLE_AUTH = /^(1|true|yes|on)$/i.test(process.env.CODEX_MOBILE_DISABLE_AUTH || "");
 const AUTH_KEY_FILE = process.env.CODEX_MOBILE_KEY_FILE || path.join(RUNTIME_ROOT, "access_key");
 const AUTH_KEY = DISABLE_AUTH ? "" : loadAuthKey();
@@ -66,6 +67,8 @@ const NTFY_TAGS = process.env.CODEX_MOBILE_NTFY_TAGS || "";
 const NOTIFY_AUDIT_FILE = process.env.CODEX_MOBILE_NOTIFY_AUDIT_FILE || path.join(RUNTIME_ROOT, "notify-delivery.jsonl");
 const NOTIFY_QUEUE_INTERVAL_MS = Math.max(500, Number(process.env.CODEX_MOBILE_NOTIFY_QUEUE_INTERVAL_MS || "2500"));
 const NOTIFY_RETRY_DELAYS_MS = [10_000, 60_000, 300_000];
+const NOTIFY_RECOVERY_WINDOW_MS = Math.max(60_000, Number(process.env.CODEX_MOBILE_NOTIFY_RECOVERY_WINDOW_MS || "900000"));
+const NOTIFY_SENT_TURN_TTL_MS = 24 * 60 * 60 * 1000;
 const MOBILE_WEB_LOG_FILE = process.env.CODEX_MOBILE_WEB_LOG_FILE || path.join(RUNTIME_ROOT, "logs", "mobile-web.log");
 const MOBILE_WEB_LOG_MAX_BYTES = Math.max(
   1024 * 1024,
@@ -583,7 +586,7 @@ function runGit(args, options = {}) {
   const timeoutMs = Math.max(1000, Number(options.timeoutMs || APP_UPDATE_CHECK_TIMEOUT_MS));
   return new Promise((resolve, reject) => {
     const child = spawn("git", args, {
-      cwd: APP_ROOT,
+      cwd: options.cwd || APP_ROOT,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -648,6 +651,97 @@ async function tryGit(args, options = {}) {
   } catch (err) {
     return { error: err, stdout: err.stdout || "", stderr: err.stderr || "", code: err.code };
   }
+}
+
+function isVisibleWorkspacePath(cwd, globalState = readGlobalState()) {
+  const key = normalizeFsPath(cwd);
+  if (!key) return false;
+  const roots = visibleWorkspaceKeys(globalState);
+  if (!roots.size) return true;
+  for (const root of roots) {
+    if (key === root || key.startsWith(`${root}\\`)) return true;
+  }
+  return false;
+}
+
+function resolveGitWorkspaceCwd(cwd) {
+  const raw = String(cwd || "").trim();
+  if (!raw) throw makeStatusError(400, "Workspace path is required");
+  const resolved = path.resolve(raw);
+  if (!isVisibleWorkspacePath(resolved)) throw makeStatusError(403, "Workspace is not visible in Codex Desktop");
+  return resolved;
+}
+
+function parseGitBranchRows(stdout, currentBranch) {
+  return String(stdout || "")
+    .split(/\r?\n/)
+    .map((line) => line.trimEnd())
+    .filter(Boolean)
+    .map((line) => {
+      const [name, commit, upstream, track] = line.split("\t");
+      const branchName = String(name || "").trim();
+      return {
+        name: branchName,
+        current: branchName === currentBranch,
+        commit: String(commit || "").trim(),
+        upstream: String(upstream || "").trim(),
+        track: String(track || "").trim(),
+      };
+    })
+    .filter((entry) => entry.name)
+    .sort((a, b) => Number(b.current) - Number(a.current) || a.name.localeCompare(b.name));
+}
+
+async function readGitBranchStatus(cwd) {
+  const workspace = resolveGitWorkspaceCwd(cwd);
+  const inside = await tryGit(["rev-parse", "--is-inside-work-tree"], { cwd: workspace, timeoutMs: GIT_BRANCH_TIMEOUT_MS });
+  if (inside.error || inside.stdout.trim() !== "true") {
+    return {
+      supported: false,
+      cwd: workspace,
+      reason: "not a git worktree",
+      error: inside.error ? safeAppUpdateError(inside.error) : "",
+      branches: [],
+    };
+  }
+  const repoRoot = (await runGit(["rev-parse", "--show-toplevel"], { cwd: workspace, timeoutMs: GIT_BRANCH_TIMEOUT_MS })).stdout.trim();
+  const currentBranch = (await runGit(["branch", "--show-current"], { cwd: workspace, timeoutMs: GIT_BRANCH_TIMEOUT_MS })).stdout.trim();
+  const head = (await runGit(["rev-parse", "--short", "HEAD"], { cwd: workspace, timeoutMs: GIT_BRANCH_TIMEOUT_MS })).stdout.trim();
+  const dirtyOutput = (await runGit(["status", "--porcelain", "--untracked-files=all"], { cwd: workspace, timeoutMs: GIT_BRANCH_TIMEOUT_MS })).stdout.trim();
+  const branchRows = (await runGit([
+    "for-each-ref",
+    "--format=%(refname:short)%09%(objectname:short)%09%(upstream:short)%09%(upstream:trackshort)",
+    "refs/heads",
+  ], { cwd: workspace, timeoutMs: GIT_BRANCH_TIMEOUT_MS })).stdout;
+  return {
+    supported: true,
+    cwd: workspace,
+    repoRoot,
+    currentBranch,
+    detached: !currentBranch,
+    head,
+    dirty: Boolean(dirtyOutput),
+    dirtyCount: dirtyOutput ? dirtyOutput.split(/\r?\n/).filter(Boolean).length : 0,
+    branches: parseGitBranchRows(branchRows, currentBranch),
+  };
+}
+
+async function switchGitBranch(cwd, branch, options = {}) {
+  const branchName = assertSafeGitBranch(branch, "branch");
+  const before = await readGitBranchStatus(cwd);
+  if (!before.supported) throw makeStatusError(400, before.reason || before.error || "not a git worktree");
+  if (before.currentBranch === branchName) return { ok: true, changed: false, status: before };
+  if (!before.branches.some((entry) => entry.name === branchName)) {
+    throw makeStatusError(404, `Branch not found: ${branchName}`);
+  }
+  if (before.dirty && !options.allowDirty) {
+    const err = makeStatusError(409, "Working tree has local changes");
+    err.gitStatus = before;
+    throw err;
+  }
+  await runGit(["switch", branchName], { cwd: before.repoRoot || before.cwd, timeoutMs: GIT_BRANCH_TIMEOUT_MS });
+  const after = await readGitBranchStatus(before.cwd);
+  return { ok: true, changed: true, before, status: after };
 }
 
 function unsupportedAppUpdateStatus(reason, extra = {}) {
@@ -2343,10 +2437,30 @@ function writeRuntimeJson(file, value) {
 }
 
 function pruneNotifySentTurns(now = Date.now()) {
-  const maxAgeMs = 24 * 60 * 60 * 1000;
   for (const [key, sentAt] of notifySentTurns) {
-    if (now - sentAt > maxAgeMs) notifySentTurns.delete(key);
+    if (now - sentAt > NOTIFY_SENT_TURN_TTL_MS) notifySentTurns.delete(key);
   }
+}
+
+function notifySentTurnKeys(threadId, turnId) {
+  const id = String(turnId || "");
+  if (!id) return [];
+  const thread = String(threadId || "");
+  const keys = [`${thread}:${id}`];
+  if (thread) keys.push(`:${id}`);
+  return keys;
+}
+
+function hasNotifySentTurn(threadId, turnId) {
+  return notifySentTurnKeys(threadId, turnId).some((key) => notifySentTurns.has(key));
+}
+
+function rememberNotifySentTurn(threadId, turnId, sentAt = Date.now()) {
+  const keys = notifySentTurnKeys(threadId, turnId);
+  if (!keys.length) return false;
+  const timestamp = Number(sentAt || Date.now());
+  for (const key of keys) notifySentTurns.set(key, Number.isFinite(timestamp) ? timestamp : Date.now());
+  return true;
 }
 
 function pruneNotifyObservedTurns(now = Date.now()) {
@@ -2401,6 +2515,11 @@ function isOldNotifyTurnEvent(params, fields) {
 function notificationUrlForThread(threadId) {
   const id = String(threadId || "");
   return id ? `/?thread=${encodeURIComponent(id)}` : "/";
+}
+
+function notificationOpenUrlForThread(threadId) {
+  const id = String(threadId || "");
+  return id ? `/open?thread=${encodeURIComponent(id)}` : "/open";
 }
 
 function compactOneLine(value, maxChars = 80) {
@@ -2527,7 +2646,7 @@ function notificationExternalUrl(threadId, config = notifyConfig()) {
     || `${SERVER_PROTOCOL}://${lanAddressForPhone()}:${PORT}`;
   if (!base) return "";
   try {
-    const url = new URL(notificationUrlForThread(threadId), `${base}/`);
+    const url = new URL(notificationOpenUrlForThread(threadId), `${base}/`);
     if (!DISABLE_AUTH && config.linkAuth === "fragment") {
       const params = new URLSearchParams(url.hash && url.hash.startsWith("#") ? url.hash.slice(1) : "");
       params.set("key", AUTH_KEY);
@@ -2625,7 +2744,7 @@ function ntfyNotificationBody(message) {
 }
 
 function ntfyNotificationTitle(message) {
-  return compactOneLine((message && (message.title || message.heading)) || "", 120);
+  return compactOneLine((message && (message.title || message.heading)) || "", 40);
 }
 
 function ntfyPublishUrl(config, message) {
@@ -2710,6 +2829,22 @@ function readNotifyAudit(limit = 80) {
   } catch (_) {
     return [];
   }
+}
+
+function hydrateNotifySentTurnsFromAudit(limit = 500) {
+  let restored = 0;
+  for (const entry of readNotifyAudit(limit)) {
+    if (!entry || entry.event !== "send_ok") continue;
+    const message = entry.message || {};
+    if (message.kind !== "turn_completed") continue;
+    const turnId = String(message.turnId || "");
+    if (!turnId) continue;
+    const sentAt = timestampToMs(entry.ts) || Date.now();
+    if (Date.now() - sentAt > NOTIFY_SENT_TURN_TTL_MS) continue;
+    if (rememberNotifySentTurn(message.threadId, turnId, sentAt)) restored += 1;
+  }
+  pruneNotifySentTurns();
+  return restored;
 }
 
 function notifyDeliveriesPayload(limit = 80) {
@@ -3124,9 +3259,8 @@ function sendTurnCompletedNotifications(meta, params = {}) {
   const threadId = String(meta.threadId || notifyThreadIdFromParams(params) || "");
   pruneNotifyObservedTurns();
   pruneNotifySentTurns();
-  const key = `${threadId || ""}:${turnId}`;
-  if (notifySentTurns.has(key)) return false;
-  notifySentTurns.set(key, Date.now());
+  if (hasNotifySentTurn(threadId, turnId)) return false;
+  rememberNotifySentTurn(threadId, turnId);
   if (turnId) notifyObservedTurns.delete(turnId);
   if (threadId) notifyObservedThreads.delete(threadId);
   const completedAt = Number(meta.completedAt || turnTimestampMs(params, "completedAt") || Date.now());
@@ -3184,6 +3318,12 @@ function snapshotTurnCompletedAt(turn, thread) {
     || timestampToMs(thread && (thread.updatedAt || thread.updated_at));
 }
 
+function isRecentProcessCompletion(ms) {
+  const value = Number(ms || 0);
+  if (!Number.isFinite(value) || value <= 0) return false;
+  return value >= Date.now() - NOTIFY_RECOVERY_WINDOW_MS && value <= Date.now() + 60000;
+}
+
 function isSnapshotCompletedTurn(turn, thread) {
   return Boolean((turn && (isCompletedStatus(turn.status)
     || turn.completedAt
@@ -3224,6 +3364,38 @@ function maybeSendObservedThreadSnapshotCompletion(thread, source = "snapshot") 
   return sent;
 }
 
+function maybeSendRecentUnobservedSnapshotCompletion(thread, source = "snapshot") {
+  const threadId = String((thread && (thread.id || thread.threadId || thread.conversationId)) || "");
+  if (!threadId) return false;
+  const turns = Array.isArray(thread && thread.turns) ? thread.turns.slice(-12).reverse() : [];
+  for (const turn of turns) {
+    if (!turn || !isSnapshotCompletedTurn(turn, null)) continue;
+    const completedAt = snapshotTurnCompletedAt(turn, null);
+    if (!isRecentProcessCompletion(completedAt)) continue;
+    const turnId = String(turn.id || turn.turnId || "");
+    if (!turnId) continue;
+    const params = {
+      threadId,
+      thread,
+      threadTitle: thread && (thread.name || thread.preview || thread.title),
+      turn: Object.assign({}, turn, {
+        id: turnId,
+        completedAt,
+      }),
+    };
+    const meta = notifyTurnMeta(params);
+    meta.threadId = meta.threadId || threadId;
+    meta.turnId = meta.turnId || turnId;
+    meta.completedAt = meta.completedAt || completedAt;
+    const sent = sendTurnCompletedNotifications(meta, params);
+    if (sent) {
+      console.log(`[notify] turn completion recovered source=${source} thread=${shortIdentifier(threadId)} turn=${shortIdentifier(meta.turnId)}`);
+    }
+    return sent;
+  }
+  return false;
+}
+
 function maybeRememberRunningThreadSnapshot(thread) {
   const threadId = String((thread && (thread.id || thread.threadId || thread.conversationId)) || "");
   if (!threadId) return false;
@@ -3250,6 +3422,7 @@ function maybeRememberRunningThreadSnapshot(thread) {
 
 function observeThreadSnapshotForNotifications(thread, source = "snapshot") {
   if (maybeSendObservedThreadSnapshotCompletion(thread, source)) return;
+  if (maybeSendRecentUnobservedSnapshotCompletion(thread, source)) return;
   maybeRememberRunningThreadSnapshot(thread);
 }
 
@@ -3716,6 +3889,97 @@ function serveConnectLoginPage(req, res) {
       } catch (err) {
         setStatus("连接失败：" + (err && err.message ? err.message : String(err)), true);
       }
+    }());
+  </script>
+</body>
+</html>`;
+  res.writeHead(200, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+    "Cache-Control": "no-store",
+  });
+  res.end(body);
+}
+
+function serveOpenPage(req, res) {
+  const requestUrl = getUrl(req);
+  const threadId = String(requestUrl.searchParams.get("thread") || requestUrl.searchParams.get("threadId") || "").trim();
+  const targetPath = threadId ? `/?thread=${encodeURIComponent(threadId)}` : "/";
+  const body = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Open Codex Mobile</title>
+  <style>
+    :root { color-scheme: light dark; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #f6f4ef; color: #151719; }
+    main { width: min(420px, 100%); display: grid; gap: 12px; text-align: center; }
+    h1 { margin: 0; font-size: 22px; line-height: 1.2; }
+    p { margin: 0; color: #555b60; line-height: 1.55; overflow-wrap: anywhere; }
+    a, button { min-height: 42px; display: inline-flex; align-items: center; justify-content: center; padding: 0 16px; border-radius: 7px; border: 0; background: #151719; color: #fff; text-decoration: none; font-weight: 700; cursor: pointer; }
+    .secondary { background: transparent; color: inherit; border: 1px solid #d8d5cc; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #111315; color: #f5f2ea; }
+      p { color: #b9b4aa; }
+      .secondary { border-color: #34383b; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>正在切换 Codex Mobile</h1>
+    <p id="status">已尝试通知已打开的 WebUI 标签页。</p>
+    <a id="fallback" href="${escapeHtml(targetPath)}">打开 Codex Mobile</a>
+    <button class="secondary" type="button" onclick="window.close()">关闭此页</button>
+  </main>
+  <script>
+    (function () {
+      const targetPath = ${JSON.stringify(targetPath)};
+      const threadId = ${JSON.stringify(threadId)};
+      const targetUrl = targetPath + (window.location.hash || "");
+      const requestId = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+      const fallback = document.getElementById("fallback");
+      if (fallback) fallback.href = targetUrl;
+      let acknowledged = false;
+      let channel = null;
+      const message = {
+        type: "codex-mobile-open",
+        id: requestId,
+        url: targetUrl,
+        threadId,
+        at: Date.now()
+      };
+      function closeBridge() {
+        try { window.close(); } catch (_) {}
+        const status = document.getElementById("status");
+        if (status) status.textContent = "已切换到已打开的 WebUI 标签页。";
+      }
+      function send() {
+        try {
+          if ("BroadcastChannel" in window) {
+            channel = new BroadcastChannel("codex-mobile-web-open");
+            channel.addEventListener("message", function (event) {
+              const data = event && event.data ? event.data : {};
+              if (data.type !== "codex-mobile-open-ack" || data.id !== requestId) return;
+              acknowledged = true;
+              closeBridge();
+            });
+            channel.postMessage(message);
+            setTimeout(() => { try { if (channel) channel.close(); } catch (_) {} }, 1600);
+          }
+        } catch (_) {}
+        try {
+          localStorage.setItem("codexMobileOpenTarget", JSON.stringify(message));
+        } catch (_) {}
+      }
+      send();
+      setTimeout(() => {
+        if (acknowledged) return;
+        const status = document.getElementById("status");
+        if (status) status.textContent = "未发现已打开的 WebUI 标签页，正在此页打开 Codex Mobile。";
+        window.location.replace(targetUrl);
+      }, 900);
     }());
   </script>
 </body>
@@ -5776,6 +6040,28 @@ async function handleApi(req, res) {
     }
     return;
   }
+  if (url.pathname === "/api/git/branches" && req.method === "GET") {
+    try {
+      sendJson(res, 200, await readGitBranchStatus(url.searchParams.get("cwd") || ""));
+    } catch (err) {
+      sendJson(res, err.statusCode || 500, { error: safeAppUpdateError(err) });
+    }
+    return;
+  }
+  if (url.pathname === "/api/git/checkout" && req.method === "POST") {
+    try {
+      const body = await readBody(req);
+      sendJson(res, 200, await switchGitBranch(body.cwd, body.branch, {
+        allowDirty: Boolean(body.allowDirty),
+      }));
+    } catch (err) {
+      sendJson(res, err.statusCode || 500, {
+        error: safeAppUpdateError(err),
+        status: err.gitStatus || null,
+      });
+    }
+    return;
+  }
   if (url.pathname === "/api/notify/status" && req.method === "GET") {
     sendJson(res, 200, notifyPublicStatus());
     return;
@@ -6421,6 +6707,10 @@ async function handleRequest(req, res) {
       await serveConnectPage(req, res);
       return;
     }
+    if (url.pathname === "/open") {
+      serveOpenPage(req, res);
+      return;
+    }
     if (url.pathname === "/api/connect/login") {
       serveConnectLoginPage(req, res);
       return;
@@ -6489,6 +6779,7 @@ function shutdown() {
 }
 
 function startServer() {
+  const restoredSentTurns = hydrateNotifySentTurnsFromAudit();
   server.listen(PORT, HOST, () => {
     console.log(`Codex Mobile Web listening on ${SERVER_PROTOCOL}://${HOST}:${PORT}`);
     if (REQUIRE_SHARED_APP_SERVER) {
@@ -6498,6 +6789,9 @@ function startServer() {
     }
     console.log(DISABLE_AUTH ? "Authentication disabled by CODEX_MOBILE_DISABLE_AUTH." : `Authentication enabled; key source is env CODEX_MOBILE_KEY or ${AUTH_KEY_FILE}.`);
     console.log(`Connection QR page: ${SERVER_PROTOCOL}://127.0.0.1:${PORT}/connect`);
+    if (restoredSentTurns) {
+      console.log(`[notify] restored ${restoredSentTurns} sent turn notification(s) from audit log`);
+    }
     if (HTTPS_ENABLED && fs.existsSync(HTTPS_CA_CERT_FILE)) {
       console.log(`Local HTTPS CA certificate for phone trust: ${HTTPS_CA_CERT_FILE}`);
     }

@@ -9,10 +9,11 @@ const appJs = fs.readFileSync(path.resolve(__dirname, "..", "public", "app.js"),
 const indexHtml = fs.readFileSync(path.resolve(__dirname, "..", "public", "index.html"), "utf8");
 const stylesCss = fs.readFileSync(path.resolve(__dirname, "..", "public", "styles.css"), "utf8");
 
-test("composer exposes model, reasoning, permission, and quota as four cards", () => {
+test("composer exposes model, reasoning, permission, branch, and quota cards", () => {
   assert.match(indexHtml, /id="composerModelControl"/);
   assert.match(indexHtml, /id="composerEffortControl"/);
   assert.match(indexHtml, /id="composerPermissionControl"/);
+  assert.match(indexHtml, /id="gitBranchControl"/);
   assert.match(indexHtml, /id="quotaUsage"/);
   assert.match(indexHtml, /class="composer-chip-label">模型/);
   assert.match(indexHtml, /class="composer-chip-label">推理强度/);
@@ -49,25 +50,26 @@ test("phone composer controls stay in one compact status row", () => {
 
   const mobileBody = stylesCss.slice(mobileIndex);
   assert.match(mobileBody, /\.composer-controls\s*{[\s\S]*--composer-control-height:\s*30px;/);
-  assert.match(mobileBody, /\.composer-controls\s*{[\s\S]*grid-template-columns:\s*minmax\(0,\s*0\.98fr\) minmax\(0,\s*0\.96fr\) minmax\(0,\s*0\.98fr\) minmax\(0,\s*1\.08fr\);/);
+  assert.match(mobileBody, /\.composer-controls\s*{[\s\S]*grid-template-columns:\s*minmax\(0,\s*0\.98fr\) minmax\(0,\s*0\.96fr\) minmax\(0,\s*0\.98fr\) minmax\(0,\s*0\.9fr\) minmax\(0,\s*1\.08fr\);/);
   assert.match(mobileBody, /\.composer-control-card\s*{[\s\S]*padding:\s*4px 5px;/);
   assert.match(mobileBody, /\.quota-usage\s*{[\s\S]*padding-inline:\s*4px;/);
   assert.match(mobileBody, /\.quota-inline-sep\s*{[\s\S]*display:\s*inline-block;/);
   assert.match(mobileBody, /\.quota-chip-reset-prefix\s*{[\s\S]*display:\s*none;/);
 });
 
-test("tablet landscape composer controls stay as four cards", () => {
+test("tablet landscape composer controls stay as five cards", () => {
   const tabletIndex = stylesCss.indexOf("@media (pointer: coarse) and (orientation: landscape) and (min-width: 900px) and (min-height: 600px)");
   assert.ok(tabletIndex > 0, "missing tablet landscape media query");
 
   const tabletBody = stylesCss.slice(tabletIndex, stylesCss.indexOf("@media (max-width: 760px)"));
   assert.match(tabletBody, /grid-template-columns:\s*clamp\(340px,\s*36vw,\s*400px\) minmax\(0,\s*1fr\);/);
-  assert.match(tabletBody, /\.composer-controls\s*{[\s\S]*grid-template-columns:\s*minmax\(0,\s*1fr\) minmax\(0,\s*0\.85fr\) repeat\(2,\s*minmax\(0,\s*1fr\)\);/);
+  assert.match(tabletBody, /\.composer-controls\s*{[\s\S]*grid-template-columns:\s*minmax\(0,\s*1fr\) minmax\(0,\s*0\.9fr\) repeat\(3,\s*minmax\(0,\s*1fr\)\);/);
 });
 
 test("composer control row uses fixed heights", () => {
   assert.match(stylesCss, /--composer-control-height:\s*44px;/);
   assert.match(stylesCss, /\.composer-control-card\s*{[\s\S]*height:\s*var\(--composer-control-height\);/);
   assert.match(stylesCss, /\.composer-runtime-menu/);
+  assert.match(stylesCss, /\.git-branch-panel/);
   assert.match(stylesCss, /\.quota-detail-panel/);
 });

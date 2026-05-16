@@ -1,6 +1,6 @@
 "use strict";
 
-const CACHE_NAME = "codex-mobile-shell-v50";
+const CACHE_NAME = "codex-mobile-shell-v55";
 const STATIC_ASSETS = [
   "/",
   "/index.html",
@@ -19,6 +19,7 @@ const STATIC_ASSETS = [
 
 function shouldBypassCache(url) {
   return url.origin !== self.location.origin
+    || url.pathname === "/open"
     || url.pathname.startsWith("/api/")
     || url.pathname.startsWith("/uploads/");
 }
