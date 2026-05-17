@@ -5,6 +5,7 @@ param(
     [string]$RealCodexExe = "",
     [switch]$ForceRestartMux,
     [switch]$NoMuxKeepAlive,
+    [switch]$SkipNtfy,
     [switch]$PrintOnly
 )
 
@@ -67,6 +68,108 @@ function Ensure-MuxShim {
     }
 }
 
+function Test-LocalNtfyNotificationConfig {
+    param([string]$RuntimeRoot)
+
+    if ($env:CODEX_MOBILE_NOTIFY_DISABLED -match '^(1|true|yes|on)$') {
+        return $false
+    }
+
+    $configFile = $env:CODEX_MOBILE_NOTIFY_CONFIG_FILE
+    if ([string]::IsNullOrWhiteSpace($configFile)) {
+        $configFile = Join-Path $RuntimeRoot "notify.json"
+    }
+
+    $config = $null
+    if (Test-Path -LiteralPath $configFile) {
+        try {
+            $config = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
+        } catch {
+            Write-Warning "Failed to read notification config: $($_.Exception.Message)"
+            return $false
+        }
+    }
+
+    $type = if ($config) { [string]$config.type } else { "" }
+    if ($type -and $type.Trim().ToLowerInvariant() -ne "ntfy") {
+        return $false
+    }
+
+    $directUrl = $env:CODEX_MOBILE_NTFY_URL
+    if ([string]::IsNullOrWhiteSpace($directUrl) -and $config) {
+        $directUrl = [string]$config.ntfyUrl
+    }
+    if ([string]::IsNullOrWhiteSpace($directUrl) -and $config) {
+        $directUrl = [string]$config.topicUrl
+    }
+    if ([string]::IsNullOrWhiteSpace($directUrl) -and $config) {
+        $directUrl = [string]$config.url
+    }
+
+    $serverUrl = $env:CODEX_MOBILE_NTFY_SERVER
+    if ([string]::IsNullOrWhiteSpace($serverUrl) -and $config) {
+        $serverUrl = [string]$config.ntfyServer
+    }
+    if ([string]::IsNullOrWhiteSpace($serverUrl) -and $config) {
+        $serverUrl = [string]$config.server
+    }
+
+    $urlText = $directUrl
+    if ([string]::IsNullOrWhiteSpace($urlText)) {
+        $urlText = $serverUrl
+    }
+    if ([string]::IsNullOrWhiteSpace($urlText)) {
+        return $false
+    }
+
+    try {
+        $uri = [System.Uri]$urlText
+    } catch {
+        Write-Warning "Invalid ntfy URL in notification config."
+        return $false
+    }
+
+    $localHosts = @(
+        "127.0.0.1",
+        "localhost",
+        "::1",
+        $env:COMPUTERNAME,
+        "$($env:COMPUTERNAME).local"
+    ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.ToLowerInvariant() }
+
+    $hostName = $uri.Host.ToLowerInvariant()
+    if ($localHosts -contains $hostName) {
+        return $true
+    }
+
+    return $uri.Port -eq 2586 -and ($hostName -like "*.local" -or $hostName -like "*.et.net" -or $hostName -like "*.codex")
+}
+
+function Start-LocalNtfyIfConfigured {
+    param([string]$RuntimeRoot)
+
+    if ($SkipNtfy) {
+        Write-Host "Skipping local ntfy startup because -SkipNtfy was passed."
+        return
+    }
+    if (-not (Test-LocalNtfyNotificationConfig -RuntimeRoot $RuntimeRoot)) {
+        return
+    }
+
+    $ntfyStartScript = Join-Path $RuntimeRoot "ntfy\start-ntfy-server.ps1"
+    if (-not (Test-Path -LiteralPath $ntfyStartScript)) {
+        Write-Warning "Local ntfy notification config is enabled, but startup script was not found: $ntfyStartScript"
+        return
+    }
+
+    try {
+        Write-Host "Ensuring local ntfy notification service is running."
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ntfyStartScript
+    } catch {
+        Write-Warning "Failed to start local ntfy notification service: $($_.Exception.Message)"
+    }
+}
+
 if ([string]::IsNullOrWhiteSpace($MuxScript)) {
     $MuxScript = Join-Path $scriptRoot "codex-app-server-mux.js"
 }
@@ -76,7 +179,7 @@ if (-not (Test-Path -LiteralPath $MuxScript)) {
 }
 
 if ([string]::IsNullOrWhiteSpace($MuxCommand)) {
-    $MuxCommand = Join-Path $scriptRoot "codex-app-server-mux.exe"
+    $MuxCommand = Join-Path $runtimeRoot "codex-app-server-mux.exe"
 }
 
 $muxExtension = [System.IO.Path]::GetExtension($MuxCommand).ToLowerInvariant()
@@ -170,4 +273,5 @@ if ($PrintOnly) {
     return
 }
 
+Start-LocalNtfyIfConfigured -RuntimeRoot $runtimeRoot
 Start-Process -FilePath $CodexDesktopExe -WorkingDirectory (Split-Path -Parent $CodexDesktopExe)

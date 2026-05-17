@@ -42,7 +42,7 @@ $LogPath = Join-Path $RuntimeRoot "shared-chain-restart.log"
 
 $ServerPath = Join-Path $WorkspacePath "server.js"
 $MuxScriptPath = Join-Path $WorkspacePath "codex-app-server-mux.js"
-$MuxExePath = Join-Path $WorkspacePath "codex-app-server-mux.exe"
+$MuxExePath = Join-Path $RuntimeRoot "codex-app-server-mux.exe"
 $WindowlessLauncherPath = Join-Path $WorkspacePath "start-codex-mobile-web-windowless.ps1"
 $HiddenLauncherPath = Join-Path $WorkspacePath "start-codex-mobile-web-hidden.vbs"
 $RuntimeCodexExePath = Join-Path $RuntimeRoot "codex.exe"

@@ -742,7 +742,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start-codex-desktop-sh
 
 3. Start or reconnect Mobile Web.
 
-The launcher sets `CODEX_CLI_PATH` only for the Desktop process it starts. It builds `codex-app-server-mux.exe` from `codex-app-server-mux-shim.cs` when needed, because Windows Codex Desktop expects `CODEX_CLI_PATH` to point to a real `.exe`.
+The launcher sets `CODEX_CLI_PATH` only for the Desktop process it starts. It builds `<repo>\.runtime\codex-app-server-mux.exe` from `codex-app-server-mux-shim.cs` when needed, because Windows Codex Desktop expects `CODEX_CLI_PATH` to point to a real `.exe`.
+
+If `<repo>\.runtime\notify.json` or the matching `CODEX_MOBILE_NTFY_*` environment variables point to a local ntfy server, the Desktop shared launcher also looks for `<repo>\.runtime\ntfy\start-ntfy-server.ps1` and runs it before launching Desktop. Pass `-SkipNtfy` to skip this local ntfy startup probe.
 
 By default, the launcher sets `CODEX_MUX_KEEP_ALIVE=1`. If Desktop is fully quit, the mux and real app-server should remain alive so Mobile Web can continue using the same stream. Starting Desktop again through the launcher attaches the new Desktop stdio session to the existing mux.
 
