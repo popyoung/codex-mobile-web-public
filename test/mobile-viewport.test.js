@@ -10,6 +10,7 @@ const appJs = fs.readFileSync(path.resolve(__dirname, "..", "public", "app.js"),
 const stylesCss = fs.readFileSync(path.resolve(__dirname, "..", "public", "styles.css"), "utf8");
 const swJs = fs.readFileSync(path.resolve(__dirname, "..", "public", "sw.js"), "utf8");
 const viewportMetricsJs = fs.readFileSync(path.resolve(__dirname, "..", "public", "viewport-metrics.js"), "utf8");
+const serverJs = fs.readFileSync(path.resolve(__dirname, "..", "server.js"), "utf8");
 
 test("mobile viewport and early guards disable page zoom", () => {
   assert.match(indexHtml, /name="viewport" content="[^"]*maximum-scale=1/);
@@ -56,4 +57,14 @@ test("push notification control stays hidden when the browser cannot enable it",
   assert.doesNotMatch(appJs, /Notifications unsupported/);
   assert.match(appJs, /const hideButton = \(\) => \{/);
   assert.match(appJs, /if \(!window\.isSecureContext\) \{[\s\S]*hideButton\(\);[\s\S]*return;[\s\S]*\}/);
+});
+
+test("connect page uses QR login with a URL fragment key", () => {
+  assert.match(serverJs, /CODEX_MOBILE_PUBLIC_BASE_URL/);
+  assert.match(serverJs, /QRCode\.toDataURL\(loginUrl/);
+  assert.match(serverJs, /target\.hash = `key=\$\{encodeURIComponent\(AUTH_KEY\)\}`/);
+  assert.match(serverJs, /url\.pathname === "\/connect"/);
+  assert.match(appJs, /function consumeConnectionKeyFromUrl\(\)/);
+  assert.match(appJs, /hashParams\.get\("key"\)/);
+  assert.match(appJs, /window\.history\.replaceState/);
 });

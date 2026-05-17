@@ -238,10 +238,28 @@ The key is per machine. Do not reuse another person's key and do not commit it t
 ### Easiest Login Flow
 
 1. Start the server.
-2. Copy the generated access key from the machine running the server.
-3. Open `http://<computer-ip>:8787` on the phone/browser.
-4. Paste the key into the login page.
-5. After a successful login, the browser stores it in localStorage and a one-year cookie, so normal reloads do not ask again.
+2. Open the local connection page on the computer running the server:
+
+```text
+http://127.0.0.1:8787/connect
+```
+
+3. Scan the QR code with the phone. The QR opens `http://<computer-ip>:8787/#key=...`, so the phone can log in automatically without typing the access key.
+4. After a successful login, the browser stores it in localStorage and a one-year cookie, so normal reloads do not ask again.
+
+The `/connect` QR page is only available from the computer running Mobile Web. The QR stores the access key in the URL fragment, so the key is not sent back to the server as part of the page request.
+
+If the phone should always open a fixed LAN address, set `CODEX_MOBILE_PUBLIC_BASE_URL` before starting Mobile Web:
+
+```powershell
+$env:CODEX_MOBILE_PUBLIC_BASE_URL = "http://192.168.1.100:8787"
+```
+
+Manual login is still available:
+
+1. Copy the generated access key from the machine running the server.
+2. Open `http://<computer-ip>:8787` on the phone/browser.
+3. Paste the key into the login page.
 
 Read the key:
 
@@ -982,6 +1000,7 @@ VAPID details:
 | `CODEX_MOBILE_RUNTIME_DIR` | Mobile Web runtime directory for access keys, uploads, logs, Web Push state, npm cache, mux endpoint files, and other local files. Defaults to `<repo>/.runtime`. |
 | `CODEX_MOBILE_HOST` | Web server bind host. Use `0.0.0.0` for phone access. |
 | `CODEX_MOBILE_PORT` | Web server port, default `8787`. |
+| `CODEX_MOBILE_PUBLIC_BASE_URL` | Optional base URL encoded into `/connect` QR codes and future external notification links, for example `http://192.168.1.100:8787`. |
 | `CODEX_MOBILE_RESERVED_PORTS` | Comma-separated ports skipped by `start-codex-shared-mobile-macos.sh` auto mode, default `8797`. Use this when other local Agent web apps reserve fixed ports. |
 | `CODEX_MOBILE_CODEX_EXE` | Codex CLI executable path/name. |
 | `CODEX_MOBILE_DISABLE_UPDATE_CHECK` | Disable startup/browser Git update checks when set to `1`, `true`, `yes`, or `on`. |

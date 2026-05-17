@@ -7,6 +7,7 @@ const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const net = require("node:net");
 const webPush = require("web-push");
+const QRCode = require("qrcode");
 const { shouldTrackTurnForWebPush } = require("./adapters/push-notification-service");
 const { createSharedChainRestartService } = require("./adapters/shared-chain-restart-service");
 const { runSqliteJson } = require("./adapters/sqlite-cli");
@@ -26,6 +27,7 @@ const EXTERNAL_APP_SERVER_TCP = process.env.CODEX_MOBILE_APP_SERVER_TCP || "";
 const REQUIRE_SHARED_APP_SERVER = /^(1|true|yes|on)$/i.test(process.env.CODEX_MOBILE_REQUIRE_SHARED_APP_SERVER || "");
 const HOST = process.env.CODEX_MOBILE_HOST || "0.0.0.0";
 const PORT = Number(process.env.CODEX_MOBILE_PORT || "8787");
+const PUBLIC_BASE_URL = process.env.CODEX_MOBILE_PUBLIC_BASE_URL || "";
 const APP_VERSION = readPackageVersion();
 const APP_UPDATE_REMOTE = process.env.CODEX_MOBILE_UPDATE_REMOTE || "origin";
 const APP_UPDATE_BRANCH = process.env.CODEX_MOBILE_UPDATE_BRANCH || "main";
@@ -306,6 +308,41 @@ function getUrl(req) {
   return new URL(req.url, `http://${req.headers.host || "localhost"}`);
 }
 
+function normalizeIpAddress(value) {
+  return String(value || "").replace(/^::ffff:/, "");
+}
+
+function isLocalRequest(req) {
+  const remote = normalizeIpAddress(req && req.socket && req.socket.remoteAddress);
+  return remote === "127.0.0.1" || remote === "::1" || remote === "localhost";
+}
+
+function configuredPublicBaseUrl() {
+  const value = String(PUBLIC_BASE_URL || "").trim();
+  if (!value) return "";
+  try {
+    const url = new URL(value);
+    url.hash = "";
+    url.search = "";
+    return url.href.replace(/\/$/, "");
+  } catch (_) {
+    return "";
+  }
+}
+
+function publicBaseUrl(req) {
+  const configured = configuredPublicBaseUrl();
+  if (configured) return configured;
+  const host = String(req && req.headers && req.headers.host || "").trim() || `127.0.0.1:${PORT}`;
+  return `http://${host}`.replace(/\/$/, "");
+}
+
+function mobileConnectLoginUrl(req) {
+  const target = new URL("/", publicBaseUrl(req));
+  if (!DISABLE_AUTH) target.hash = `key=${encodeURIComponent(AUTH_KEY)}`;
+  return target.href;
+}
+
 function isAuthorized(req) {
   if (DISABLE_AUTH) return true;
   const url = getUrl(req);
@@ -313,6 +350,16 @@ function isAuthorized(req) {
     || url.searchParams.get("key")
     || parseCookies(req.headers.cookie).codex_mobile_key;
   return timingSafeEquals(key, AUTH_KEY);
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  }[ch]));
 }
 
 function sendJson(res, status, data) {
@@ -2890,6 +2937,56 @@ function serveStatic(req, res) {
     });
     res.end(data);
   });
+}
+
+async function serveConnectPage(req, res) {
+  if (!isLocalRequest(req)) {
+    res.writeHead(403, {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "no-store",
+    });
+    res.end("Connection QR is only available from this computer.");
+    return;
+  }
+
+  const loginUrl = mobileConnectLoginUrl(req);
+  const qrDataUrl = await QRCode.toDataURL(loginUrl, {
+    margin: 1,
+    scale: 7,
+    errorCorrectionLevel: "M",
+  });
+  const configured = configuredPublicBaseUrl();
+  const body = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connect Codex Mobile Web</title>
+  <style>
+    :root { color-scheme: dark light; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body { min-height: 100vh; margin: 0; display: grid; place-items: center; background: #101418; color: #edf2f7; }
+    main { width: min(440px, calc(100vw - 32px)); display: grid; gap: 18px; text-align: center; }
+    h1 { margin: 0; font-size: 22px; line-height: 1.2; }
+    p { margin: 0; color: #aeb8c5; line-height: 1.45; }
+    img { width: min(320px, 80vw); height: auto; justify-self: center; background: white; border-radius: 8px; padding: 12px; }
+    code { display: block; overflow-wrap: anywhere; color: #d8f5e7; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Connect Codex Mobile Web</h1>
+    <img src="${escapeHtml(qrDataUrl)}" alt="Login QR code">
+    <p>Scan this code with your phone. The access key is stored in the URL fragment and is not sent in the page request.</p>
+    <code>${escapeHtml(loginUrl)}</code>
+    ${configured ? "" : "<p>Set CODEX_MOBILE_PUBLIC_BASE_URL if this computer is opened through a fixed LAN address.</p>"}
+  </main>
+</body>
+</html>`;
+  res.writeHead(200, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  res.end(body);
 }
 
 function broadcast(payload) {
@@ -5596,6 +5693,10 @@ const server = http.createServer(async (req, res) => {
     const url = getUrl(req);
     if (url.pathname === "/api/events") {
       handleEvents(req, res);
+      return;
+    }
+    if (url.pathname === "/connect") {
+      await serveConnectPage(req, res);
       return;
     }
     if (url.pathname.startsWith("/api/")) {

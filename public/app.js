@@ -2728,6 +2728,25 @@ function showApp() {
   updateComposerHeightVar();
 }
 
+function consumeConnectionKeyFromUrl() {
+  try {
+    const url = new URL(window.location.href);
+    const hashText = url.hash && url.hash.startsWith("#") ? url.hash.slice(1) : "";
+    const hashParams = new URLSearchParams(hashText);
+    const hashKey = hashParams.get("key") || hashParams.get("codexKey") || "";
+    const queryKey = url.searchParams.get("key") || url.searchParams.get("codexKey") || "";
+    const key = String(hashKey || queryKey || "").trim();
+    if (!key) return "";
+    url.hash = "";
+    url.searchParams.delete("key");
+    url.searchParams.delete("codexKey");
+    window.history.replaceState(null, "", url.toString());
+    return key;
+  } catch (_) {
+    return "";
+  }
+}
+
 async function login(key) {
   await fetch("/api/login", {
     method: "POST",
@@ -7142,6 +7161,7 @@ async function start() {
   wireUi();
   startRelativeTimeTimer();
   startUiWatchdog();
+  const connectionKey = consumeConnectionKeyFromUrl();
   const config = await fetch("/api/public-config").then((res) => res.json());
   initializePageBuildState(config);
   startPageRefreshChecks();
@@ -7172,6 +7192,10 @@ async function start() {
   renderComposerSettings();
   rememberRateLimits(config.rateLimits || null, config.rateLimitsByModel || null);
   updatePushButton();
+  if (config.authRequired && connectionKey) {
+    await login(connectionKey).catch((err) => showLogin(err.message));
+    return;
+  }
   if (config.authRequired && !state.key) {
     showLogin();
     return;
