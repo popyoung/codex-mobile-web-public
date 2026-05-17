@@ -102,6 +102,12 @@ const state = {
   composerPermissionMode: "",
   composerMenuKind: "",
   quotaDetailsOpen: false,
+  gitBranchStatus: null,
+  gitBranchCwd: "",
+  gitBranchBusy: false,
+  gitBranchError: "",
+  gitBranchFetchedAt: 0,
+  gitBranchMenuOpen: false,
   newThreadModel: "",
   newThreadEffort: "",
   newThreadPermissionMode: "full",
@@ -6351,7 +6357,217 @@ function resetComposerRuntimeSelection() {
   state.composerEffort = "";
   state.composerPermissionMode = "";
   closeComposerRuntimeMenu();
+  closeGitBranchPanel();
   state.quotaDetailsOpen = false;
+}
+
+function activeGitCwd() {
+  if (state.newThreadDraft) return String(state.selectedCwd || "");
+  return String((state.currentThread && state.currentThread.cwd) || state.selectedCwd || "");
+}
+
+function gitBranchDisplayName(status = state.gitBranchStatus) {
+  if (!status) return "";
+  if (status.currentBranch) return status.currentBranch;
+  if (status.detached && status.head) return `detached ${status.head}`;
+  return "";
+}
+
+function resetGitBranchForCwd(cwd) {
+  state.gitBranchCwd = cwd || "";
+  state.gitBranchStatus = null;
+  state.gitBranchError = "";
+  state.gitBranchFetchedAt = 0;
+}
+
+function renderGitBranchControl() {
+  const button = $("gitBranchControl");
+  if (!button) return;
+  const valueEl = button.querySelector(".composer-chip-value");
+  const cwd = activeGitCwd();
+  const status = state.gitBranchStatus;
+  let value = "--";
+  let title = cwd ? "Git branch" : "No workspace selected";
+  button.classList.toggle("unknown", false);
+  if (!cwd) {
+    button.classList.add("unknown");
+  } else if (state.gitBranchBusy && !status) {
+    value = "...";
+    title = "Loading Git branches";
+  } else if (state.gitBranchError) {
+    value = "Git?";
+    title = state.gitBranchError;
+    button.classList.add("unknown");
+  } else if (status && status.supported === false) {
+    value = "No Git";
+    title = status.reason || status.error || "Workspace is not a Git worktree";
+    button.classList.add("unknown");
+  } else if (status) {
+    value = gitBranchDisplayName(status) || "--";
+    title = `${status.repoRoot || cwd}${status.dirty ? ` | ${status.dirtyCount || 0} changed` : ""}`;
+  }
+  if (valueEl) valueEl.textContent = value;
+  button.title = title;
+  button.setAttribute("aria-expanded", state.gitBranchMenuOpen ? "true" : "false");
+}
+
+function syncGitBranchForActiveCwd() {
+  const cwd = activeGitCwd();
+  const currentKey = normalizeFsPath(cwd);
+  const storedKey = normalizeFsPath(state.gitBranchCwd);
+  if (currentKey !== storedKey) resetGitBranchForCwd(cwd);
+  renderGitBranchControl();
+  if (!cwd || state.gitBranchBusy) return;
+  if (state.gitBranchStatus && Date.now() - state.gitBranchFetchedAt < 30_000) return;
+  refreshGitBranchStatus({ quiet: true }).catch((err) => {
+    state.gitBranchError = err.message || String(err);
+    renderGitBranchControl();
+  });
+}
+
+async function refreshGitBranchStatus(options = {}) {
+  const cwd = activeGitCwd();
+  if (!cwd || state.gitBranchBusy) return null;
+  state.gitBranchBusy = true;
+  state.gitBranchError = "";
+  if (!options.quiet) renderGitBranchPanel();
+  renderGitBranchControl();
+  try {
+    const params = new URLSearchParams({ cwd });
+    const status = await api(`/api/git/branches?${params.toString()}`, { timeoutMs: 12000 });
+    if (normalizeFsPath(cwd) === normalizeFsPath(activeGitCwd())) {
+      state.gitBranchCwd = cwd;
+      state.gitBranchStatus = status;
+      state.gitBranchFetchedAt = Date.now();
+      state.gitBranchError = "";
+    }
+    return status;
+  } catch (err) {
+    if (normalizeFsPath(cwd) === normalizeFsPath(activeGitCwd())) {
+      state.gitBranchError = err.message || String(err);
+    }
+    throw err;
+  } finally {
+    state.gitBranchBusy = false;
+    renderGitBranchControl();
+    renderGitBranchPanel();
+    updateComposerControls();
+  }
+}
+
+function gitBranchOptionHtml(branch) {
+  const name = String((branch && branch.name) || "");
+  const current = Boolean(branch && branch.current);
+  const meta = [
+    current ? "current" : "",
+    branch && branch.upstream ? branch.upstream : "",
+    branch && branch.track ? branch.track : "",
+  ].filter(Boolean).join(" · ");
+  return `<button type="button" class="composer-runtime-option git-branch-option${current ? " is-selected" : ""}" role="option" aria-selected="${current ? "true" : "false"}" data-git-branch="${escapeHtml(name)}">`
+    + `<span class="git-branch-name">${escapeHtml(name)}</span>`
+    + `${meta ? `<span class="git-branch-meta">${escapeHtml(meta)}</span>` : ""}`
+    + `</button>`;
+}
+
+function renderGitBranchPanel() {
+  const panel = $("gitBranchPanel");
+  if (!panel || panel.hidden) return;
+  const status = state.gitBranchStatus;
+  const heading = status && status.dirty ? `Branch · ${status.dirtyCount || 0} changed` : "Branch";
+  const refresh = `<button type="button" class="git-branch-refresh" data-git-branch-refresh>${state.gitBranchBusy ? "Loading" : "Refresh"}</button>`;
+  let body = "";
+  if (state.gitBranchBusy && !status) {
+    body = `<div class="git-branch-empty">Loading Git branches...</div>`;
+  } else if (state.gitBranchError) {
+    body = `<div class="git-branch-empty">${escapeHtml(state.gitBranchError)}</div>`;
+  } else if (status && status.supported === false) {
+    body = `<div class="git-branch-empty">${escapeHtml(status.reason || status.error || "Workspace is not a Git worktree")}</div>`;
+  } else if (status && Array.isArray(status.branches) && status.branches.length) {
+    body = status.branches.map(gitBranchOptionHtml).join("");
+  } else {
+    body = `<div class="git-branch-empty">No local branches</div>`;
+  }
+  panel.innerHTML = `<div class="git-branch-panel-title"><span>${escapeHtml(heading)}</span>${refresh}</div>${body}`;
+}
+
+function closeGitBranchPanel() {
+  const panel = $("gitBranchPanel");
+  if (panel) {
+    panel.hidden = true;
+    panel.innerHTML = "";
+  }
+  state.gitBranchMenuOpen = false;
+  const button = $("gitBranchControl");
+  if (button) button.setAttribute("aria-expanded", "false");
+  document.removeEventListener("pointerdown", onGitBranchOutsidePointer);
+}
+
+function onGitBranchOutsidePointer(event) {
+  const panel = $("gitBranchPanel");
+  const button = $("gitBranchControl");
+  const target = event.target;
+  if (!state.gitBranchMenuOpen) return;
+  if ((panel && panel.contains(target)) || (button && button.contains(target))) return;
+  closeGitBranchPanel();
+}
+
+function openGitBranchPanel(anchor) {
+  const panel = $("gitBranchPanel");
+  if (!panel || !anchor) return;
+  closeComposerRuntimeMenu();
+  closeQuotaDetails();
+  state.gitBranchMenuOpen = true;
+  panel.hidden = false;
+  renderGitBranchPanel();
+  fitComposerPopupToAnchor(panel, anchor, { minWidth: 280, maxWidth: 380 });
+  document.addEventListener("pointerdown", onGitBranchOutsidePointer);
+  refreshGitBranchStatus({ quiet: false }).catch(showError);
+  renderGitBranchControl();
+}
+
+async function switchGitBranch(branch) {
+  const cwd = activeGitCwd();
+  const branchName = String(branch || "").trim();
+  if (!cwd || !branchName || state.gitBranchBusy) return;
+  const status = state.gitBranchStatus;
+  if (status && status.currentBranch === branchName) {
+    closeGitBranchPanel();
+    return;
+  }
+  if (status && status.dirty) {
+    showError(new Error(`Working tree has ${status.dirtyCount || 0} local changes; commit or stash before switching branches.`));
+    return;
+  }
+  state.gitBranchBusy = true;
+  renderGitBranchControl();
+  renderGitBranchPanel();
+  try {
+    const result = await api("/api/git/checkout", {
+      method: "POST",
+      body: JSON.stringify({ cwd, branch: branchName }),
+      timeoutMs: 15000,
+    });
+    if (result && result.status) {
+      state.gitBranchStatus = result.status;
+      state.gitBranchCwd = cwd;
+      state.gitBranchFetchedAt = Date.now();
+      state.gitBranchError = "";
+    }
+    closeGitBranchPanel();
+    const stateEl = $("connectionState");
+    if (stateEl) {
+      stateEl.classList.remove("error");
+      stateEl.textContent = `Git branch: ${branchName}`;
+    }
+  } catch (err) {
+    state.gitBranchError = err.message || String(err);
+    showError(err);
+  } finally {
+    state.gitBranchBusy = false;
+    renderGitBranchControl();
+    renderGitBranchPanel();
+    updateComposerControls();
+  }
 }
 
 function runtimeOptionValues(kind) {
@@ -6418,6 +6634,7 @@ function onComposerRuntimeOutsidePointer(event) {
 function openComposerRuntimeMenu(kind, anchor) {
   const menu = $("composerRuntimeMenu");
   if (!menu || !anchor) return;
+  closeGitBranchPanel();
   state.quotaDetailsOpen = false;
   const selected = runtimeSelectedValue(kind);
   const options = runtimeOptionValues(kind);
@@ -6473,6 +6690,7 @@ function onQuotaOutsidePointer(event) {
 
 function toggleQuotaDetails(anchor) {
   closeComposerRuntimeMenu();
+  closeGitBranchPanel();
   state.quotaDetailsOpen = !state.quotaDetailsOpen;
   renderQuotaUsage();
   const panel = $("quotaDetailPanel");
@@ -6504,6 +6722,7 @@ function renderComposerSettings() {
     button.classList.toggle("has-pending-value", mode === "下一轮使用");
     button.disabled = state.composerBusy;
   }
+  syncGitBranchForActiveCwd();
   renderQuotaUsage();
 }
 
@@ -6534,6 +6753,12 @@ function updateComposerControls() {
   for (const id of ["composerModelControl", "composerEffortControl", "composerPermissionControl", "quotaUsage"]) {
     const button = $(id);
     if (button) button.disabled = disabled;
+  }
+  const gitBranchControl = $("gitBranchControl");
+  if (gitBranchControl) {
+    const branchDisabled = disabled || !activeGitCwd() || state.gitBranchBusy;
+    gitBranchControl.disabled = branchDisabled;
+    if (branchDisabled && state.gitBranchMenuOpen) closeGitBranchPanel();
   }
   const showRetryHint = Boolean(state.sendButtonHint);
   if (interruptMode) {
@@ -6942,6 +7167,33 @@ function wireUi() {
       event.preventDefault();
       event.stopPropagation();
       toggleQuotaDetails(quotaUsage);
+    });
+  }
+  const gitBranchControl = $("gitBranchControl");
+  if (gitBranchControl) {
+    gitBranchControl.addEventListener("pointerdown", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (gitBranchControl.disabled) return;
+      if (state.gitBranchMenuOpen) closeGitBranchPanel();
+      else openGitBranchPanel(gitBranchControl);
+    });
+  }
+  const gitBranchPanel = $("gitBranchPanel");
+  if (gitBranchPanel) {
+    gitBranchPanel.addEventListener("click", (event) => {
+      const refresh = event.target.closest("[data-git-branch-refresh]");
+      if (refresh) {
+        event.preventDefault();
+        event.stopPropagation();
+        refreshGitBranchStatus({ quiet: false }).catch(showError);
+        return;
+      }
+      const option = event.target.closest("[data-git-branch]");
+      if (!option) return;
+      event.preventDefault();
+      event.stopPropagation();
+      switchGitBranch(option.dataset.gitBranch).catch(showError);
     });
   }
   document.addEventListener("pointerdown", primeCompletionAudio, { passive: true });

@@ -1033,6 +1033,7 @@ Mobile Web sends ntfy notifications when a tracked main-thread turn completes an
 | `CODEX_MOBILE_UPDATE_BRANCH` | Git branch used by the self-update check, default `main`. |
 | `CODEX_MOBILE_UPDATE_CHECK_TIMEOUT_MS` | Timeout for update-check Git commands, default `15000`. |
 | `CODEX_MOBILE_UPDATE_APPLY_TIMEOUT_MS` | Timeout for the fast-forward update command, default `120000`. |
+| `CODEX_MOBILE_GIT_BRANCH_TIMEOUT_MS` | Timeout for Composer Git branch status and checkout commands, default `12000`. |
 | `CODEX_MOBILE_KEY` | Inline web access key. |
 | `CODEX_MOBILE_KEY_FILE` | Custom access-key file path. |
 | `CODEX_MOBILE_DISABLE_AUTH` | Disable auth when set to `1`, `true`, `yes`, or `on`. |

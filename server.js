@@ -36,6 +36,7 @@ const APP_UPDATE_CHECK_TIMEOUT_MS = Math.max(1000, Number(process.env.CODEX_MOBI
 const APP_UPDATE_APPLY_TIMEOUT_MS = Math.max(5000, Number(process.env.CODEX_MOBILE_UPDATE_APPLY_TIMEOUT_MS || "120000"));
 const APP_UPDATE_RESTART_DELAY_MS = Math.max(500, Number(process.env.CODEX_MOBILE_UPDATE_RESTART_DELAY_MS || "1200"));
 const APP_UPDATE_CACHE_MS = Math.max(30_000, Number(process.env.CODEX_MOBILE_UPDATE_CACHE_MS || "900000"));
+const GIT_BRANCH_TIMEOUT_MS = Math.max(1000, Number(process.env.CODEX_MOBILE_GIT_BRANCH_TIMEOUT_MS || "12000"));
 const SHARED_CHAIN_RESTART_TASK_NAME = process.env.CODEX_MOBILE_RESTART_TASK_NAME || "Codex Mobile Web";
 const SHARED_CHAIN_RESTART_DELAY_MS = Math.max(500, Number(process.env.CODEX_MOBILE_SHARED_CHAIN_RESTART_DELAY_MS || "900"));
 const DISABLE_AUTH = /^(1|true|yes|on)$/i.test(process.env.CODEX_MOBILE_DISABLE_AUTH || "");
@@ -490,7 +491,7 @@ function runGit(args, options = {}) {
   const timeoutMs = Math.max(1000, Number(options.timeoutMs || APP_UPDATE_CHECK_TIMEOUT_MS));
   return new Promise((resolve, reject) => {
     const child = spawn("git", args, {
-      cwd: APP_ROOT,
+      cwd: options.cwd || APP_ROOT,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -555,6 +556,86 @@ async function tryGit(args, options = {}) {
   } catch (err) {
     return { error: err, stdout: err.stdout || "", stderr: err.stderr || "", code: err.code };
   }
+}
+
+function resolveGitWorkspaceCwd(cwd) {
+  const raw = String(cwd || "").trim();
+  if (!raw) throw makeStatusError(400, "Workspace path is required");
+  const resolved = path.resolve(raw);
+  if (!isVisibleWorkspacePath(resolved)) throw makeStatusError(403, "Workspace is not visible in Codex Desktop");
+  return resolved;
+}
+
+function parseGitBranchRows(stdout, currentBranch) {
+  return String(stdout || "")
+    .split(/\r?\n/)
+    .map((line) => line.trimEnd())
+    .filter(Boolean)
+    .map((line) => {
+      const [name, commit, upstream, track] = line.split("\t");
+      const branchName = String(name || "").trim();
+      return {
+        name: branchName,
+        current: branchName === currentBranch,
+        commit: String(commit || "").trim(),
+        upstream: String(upstream || "").trim(),
+        track: String(track || "").trim(),
+      };
+    })
+    .filter((entry) => entry.name)
+    .sort((a, b) => Number(b.current) - Number(a.current) || a.name.localeCompare(b.name));
+}
+
+async function readGitBranchStatus(cwd) {
+  const workspace = resolveGitWorkspaceCwd(cwd);
+  const inside = await tryGit(["rev-parse", "--is-inside-work-tree"], { cwd: workspace, timeoutMs: GIT_BRANCH_TIMEOUT_MS });
+  if (inside.error || inside.stdout.trim() !== "true") {
+    return {
+      supported: false,
+      cwd: workspace,
+      reason: "not a git worktree",
+      error: inside.error ? safeAppUpdateError(inside.error) : "",
+      branches: [],
+    };
+  }
+  const repoRoot = (await runGit(["rev-parse", "--show-toplevel"], { cwd: workspace, timeoutMs: GIT_BRANCH_TIMEOUT_MS })).stdout.trim();
+  const currentBranch = (await runGit(["branch", "--show-current"], { cwd: workspace, timeoutMs: GIT_BRANCH_TIMEOUT_MS })).stdout.trim();
+  const head = (await runGit(["rev-parse", "--short", "HEAD"], { cwd: workspace, timeoutMs: GIT_BRANCH_TIMEOUT_MS })).stdout.trim();
+  const dirtyOutput = (await runGit(["status", "--porcelain", "--untracked-files=all"], { cwd: workspace, timeoutMs: GIT_BRANCH_TIMEOUT_MS })).stdout.trim();
+  const branchRows = (await runGit([
+    "for-each-ref",
+    "--format=%(refname:short)%09%(objectname:short)%09%(upstream:short)%09%(upstream:trackshort)",
+    "refs/heads",
+  ], { cwd: workspace, timeoutMs: GIT_BRANCH_TIMEOUT_MS })).stdout;
+  return {
+    supported: true,
+    cwd: workspace,
+    repoRoot,
+    currentBranch,
+    detached: !currentBranch,
+    head,
+    dirty: Boolean(dirtyOutput),
+    dirtyCount: dirtyOutput ? dirtyOutput.split(/\r?\n/).filter(Boolean).length : 0,
+    branches: parseGitBranchRows(branchRows, currentBranch),
+  };
+}
+
+async function switchGitBranch(cwd, branch) {
+  const branchName = assertSafeGitBranch(branch, "branch");
+  const before = await readGitBranchStatus(cwd);
+  if (!before.supported) throw makeStatusError(400, before.reason || before.error || "not a git worktree");
+  if (before.currentBranch === branchName) return { ok: true, changed: false, status: before };
+  if (!before.branches.some((entry) => entry.name === branchName)) {
+    throw makeStatusError(404, `Branch not found: ${branchName}`);
+  }
+  if (before.dirty) {
+    const err = makeStatusError(409, "Working tree has local changes");
+    err.gitStatus = before;
+    throw err;
+  }
+  await runGit(["switch", branchName], { cwd: before.repoRoot || before.cwd, timeoutMs: GIT_BRANCH_TIMEOUT_MS });
+  const after = await readGitBranchStatus(before.cwd);
+  return { ok: true, changed: true, before, status: after };
 }
 
 function unsupportedAppUpdateStatus(reason, extra = {}) {
@@ -875,6 +956,17 @@ function visibleWorkspaceRoots(globalState = readGlobalState()) {
 
 function visibleWorkspaceKeys(globalState = readGlobalState()) {
   return new Set([...visibleWorkspaceRoots(globalState)].map(normalizeFsPath).filter(Boolean));
+}
+
+function isVisibleWorkspacePath(cwd, globalState = readGlobalState()) {
+  const key = normalizeFsPath(cwd);
+  if (!key) return false;
+  const roots = visibleWorkspaceKeys(globalState);
+  if (!roots.size) return true;
+  for (const root of roots) {
+    if (key === root || key.startsWith(`${root}\\`)) return true;
+  }
+  return false;
 }
 
 function visibleProjectlessThreadIds(globalState = readGlobalState()) {
@@ -5235,6 +5327,26 @@ async function handleApi(req, res) {
       sendJson(res, 202, result);
     } catch (err) {
       sendJson(res, err.statusCode || 500, { error: err.message || String(err) });
+    }
+    return;
+  }
+  if (url.pathname === "/api/git/branches" && req.method === "GET") {
+    try {
+      sendJson(res, 200, await readGitBranchStatus(url.searchParams.get("cwd") || ""));
+    } catch (err) {
+      sendJson(res, err.statusCode || 500, { error: safeAppUpdateError(err) });
+    }
+    return;
+  }
+  if (url.pathname === "/api/git/checkout" && req.method === "POST") {
+    try {
+      const body = await readBody(req);
+      sendJson(res, 200, await switchGitBranch(body.cwd, body.branch));
+    } catch (err) {
+      sendJson(res, err.statusCode || 500, {
+        error: safeAppUpdateError(err),
+        status: err.gitStatus || null,
+      });
     }
     return;
   }

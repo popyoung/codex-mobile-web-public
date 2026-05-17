@@ -8,17 +8,22 @@ const { test } = require("node:test");
 const appJs = fs.readFileSync(path.resolve(__dirname, "..", "public", "app.js"), "utf8");
 const indexHtml = fs.readFileSync(path.resolve(__dirname, "..", "public", "index.html"), "utf8");
 const stylesCss = fs.readFileSync(path.resolve(__dirname, "..", "public", "styles.css"), "utf8");
+const serverJs = fs.readFileSync(path.resolve(__dirname, "..", "server.js"), "utf8");
 
-test("composer exposes model, reasoning, permission, and quota as four cards", () => {
+test("composer exposes model, reasoning, permission, branch, and quota cards", () => {
   assert.match(indexHtml, /id="composerModelControl"/);
   assert.match(indexHtml, /id="composerEffortControl"/);
   assert.match(indexHtml, /id="composerPermissionControl"/);
+  assert.match(indexHtml, /id="gitBranchControl"/);
   assert.match(indexHtml, /id="quotaUsage"/);
   assert.match(indexHtml, /class="composer-chip-label">模型/);
   assert.match(indexHtml, /class="composer-chip-label">推理强度/);
   assert.match(indexHtml, /class="composer-chip-label">权限/);
   assert.match(appJs, /function openComposerRuntimeMenu\(/);
   assert.match(appJs, /function applyRuntimeSelection\(/);
+  assert.match(appJs, /function openGitBranchPanel\(/);
+  assert.match(appJs, /\/api\/git\/branches/);
+  assert.match(appJs, /\/api\/git\/checkout/);
   assert.match(appJs, /body\.append\("model", selectedComposerModel\(\)\)/);
   assert.match(appJs, /body\.append\("effort", selectedComposerEffort\(\)\)/);
 });
@@ -52,25 +57,35 @@ test("phone composer controls stay in one compact status row", () => {
   assert.match(mobileBody, /\.conversation\s*{[\s\S]*padding:\s*14px 12px;/);
   assert.match(mobileBody, /\.composer\s*{[\s\S]*position:\s*relative;[\s\S]*width:\s*100%;/);
   assert.doesNotMatch(mobileBody, /\.composer\s*{[\s\S]*position:\s*fixed;[\s\S]*bottom:\s*0;/);
-  assert.match(mobileBody, /\.composer-controls\s*{[\s\S]*grid-template-columns:\s*minmax\(0,\s*0\.98fr\) minmax\(0,\s*0\.96fr\) minmax\(0,\s*0\.98fr\) minmax\(0,\s*1\.08fr\);/);
+  assert.match(mobileBody, /\.composer-controls\s*{[\s\S]*grid-template-columns:\s*minmax\(0,\s*0\.98fr\) minmax\(0,\s*0\.96fr\) minmax\(0,\s*0\.98fr\) minmax\(0,\s*0\.9fr\) minmax\(0,\s*1\.08fr\);/);
   assert.match(mobileBody, /\.composer-control-card\s*{[\s\S]*padding:\s*4px 5px;/);
   assert.match(mobileBody, /\.quota-usage\s*{[\s\S]*padding-inline:\s*4px;/);
   assert.match(mobileBody, /\.quota-inline-sep\s*{[\s\S]*display:\s*inline-block;/);
   assert.match(mobileBody, /\.quota-chip-reset-prefix\s*{[\s\S]*display:\s*none;/);
 });
 
-test("tablet landscape composer controls stay as four cards", () => {
+test("tablet landscape composer controls stay as five cards", () => {
   const tabletIndex = stylesCss.indexOf("@media (pointer: coarse) and (orientation: landscape) and (min-width: 900px) and (min-height: 600px)");
   assert.ok(tabletIndex > 0, "missing tablet landscape media query");
 
   const tabletBody = stylesCss.slice(tabletIndex, stylesCss.indexOf("@media (max-width: 760px)"));
   assert.match(tabletBody, /grid-template-columns:\s*clamp\(340px,\s*36vw,\s*400px\) minmax\(0,\s*1fr\);/);
-  assert.match(tabletBody, /\.composer-controls\s*{[\s\S]*grid-template-columns:\s*minmax\(0,\s*1fr\) minmax\(0,\s*0\.85fr\) repeat\(2,\s*minmax\(0,\s*1fr\)\);/);
+  assert.match(tabletBody, /\.composer-controls\s*{[\s\S]*grid-template-columns:\s*minmax\(0,\s*1fr\) minmax\(0,\s*0\.9fr\) repeat\(3,\s*minmax\(0,\s*1fr\)\);/);
 });
 
 test("composer control row uses fixed heights", () => {
   assert.match(stylesCss, /--composer-control-height:\s*44px;/);
   assert.match(stylesCss, /\.composer-control-card\s*{[\s\S]*height:\s*var\(--composer-control-height\);/);
   assert.match(stylesCss, /\.composer-runtime-menu/);
+  assert.match(stylesCss, /\.git-branch-panel/);
   assert.match(stylesCss, /\.quota-detail-panel/);
+});
+
+test("server exposes safe workspace git branch APIs", () => {
+  assert.match(serverJs, /function readGitBranchStatus\(cwd\)/);
+  assert.match(serverJs, /function switchGitBranch\(cwd, branch\)/);
+  assert.match(serverJs, /isVisibleWorkspacePath\(resolved\)/);
+  assert.match(serverJs, /url\.pathname === "\/api\/git\/branches"/);
+  assert.match(serverJs, /url\.pathname === "\/api\/git\/checkout"/);
+  assert.match(serverJs, /Working tree has local changes/);
 });
