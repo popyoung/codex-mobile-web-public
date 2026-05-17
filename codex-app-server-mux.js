@@ -7,7 +7,7 @@ const { spawn } = require("node:child_process");
 
 const APP_ROOT = __dirname;
 const USER_HOME = process.env.USERPROFILE || process.env.HOME || process.cwd();
-const RUNTIME_ROOT = process.env.CODEX_MOBILE_RUNTIME_DIR || path.join(USER_HOME, ".codex-mobile-web");
+const RUNTIME_ROOT = process.env.CODEX_MOBILE_RUNTIME_DIR || path.join(APP_ROOT, ".runtime");
 const CODEX_HOME = process.env.CODEX_HOME || path.join(USER_HOME, ".codex");
 const RUNTIME_CODEX_EXE = path.join(RUNTIME_ROOT, "codex.exe");
 const CODEX_EXE = process.env.CODEX_MUX_CODEX_EXE || (fs.existsSync(RUNTIME_CODEX_EXE) ? RUNTIME_CODEX_EXE : "codex");
@@ -21,7 +21,7 @@ const HOST = process.env.CODEX_MUX_HOST || "127.0.0.1";
 const PORT = Number(process.env.CODEX_MUX_PORT || "0");
 const STANDALONE = /^(1|true|yes|on)$/i.test(process.env.CODEX_MUX_STANDALONE || "");
 const KEEP_ALIVE = STANDALONE || /^(1|true|yes|on)$/i.test(process.env.CODEX_MUX_KEEP_ALIVE || "");
-const RUNTIME_DIR = process.env.CODEX_MUX_RUNTIME_DIR || path.join(CODEX_HOME, "app-server-mux");
+const RUNTIME_DIR = process.env.CODEX_MUX_RUNTIME_DIR || path.join(RUNTIME_ROOT, "app-server-mux");
 const ENDPOINT_FILE = process.env.CODEX_MUX_ENDPOINT_FILE || path.join(RUNTIME_DIR, "endpoint.json");
 const LOG_FILE = process.env.CODEX_MUX_LOG_FILE || path.join(RUNTIME_DIR, "mux.log");
 const LOG_MAX_BYTES = Math.max(1024 * 1024, Number(process.env.CODEX_MUX_LOG_MAX_BYTES || String(30 * 1024 * 1024)));

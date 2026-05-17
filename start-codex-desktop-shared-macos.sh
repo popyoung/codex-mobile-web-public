@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CODEX_APP_PATH="${CODEX_DESKTOP_APP_PATH:-/Applications/Codex.app}"
 CODEX_DESKTOP_EXE="${CODEX_DESKTOP_EXE:-}"
 CODEX_HOME_VALUE="${CODEX_HOME:-$HOME/.codex}"
+RUNTIME_ROOT="${CODEX_MOBILE_RUNTIME_DIR:-$SCRIPT_DIR/.runtime}"
 REAL_CODEX_EXE="${CODEX_MUX_CODEX_EXE:-}"
 NODE_EXE_VALUE="${CODEX_MUX_NODE_EXE:-}"
 MUX_WRAPPER="${CODEX_CLI_PATH:-$SCRIPT_DIR/codex-app-server-mux-macos.sh}"
@@ -126,10 +127,13 @@ if [[ "$PRINT_ONLY" -eq 0 ]] && codex_is_running; then
 fi
 
 export CODEX_HOME="$CODEX_HOME_VALUE"
+export CODEX_MOBILE_RUNTIME_DIR="$RUNTIME_ROOT"
 export CODEX_CLI_PATH="$MUX_WRAPPER"
 export CODEX_MUX_SCRIPT_PATH="$SCRIPT_DIR/codex-app-server-mux.js"
 export CODEX_MUX_CODEX_EXE="$REAL_CODEX_EXE"
 export CODEX_MUX_NODE_EXE="$NODE_EXE_VALUE"
+export CODEX_MUX_RUNTIME_DIR="$RUNTIME_ROOT/app-server-mux"
+export CODEX_MUX_ENDPOINT_FILE="$CODEX_MUX_RUNTIME_DIR/endpoint.json"
 
 echo "Codex Desktop shared app-server launch environment:"
 echo "  CODEX_CLI_PATH=$CODEX_CLI_PATH"
@@ -137,7 +141,8 @@ echo "  CODEX_MUX_SCRIPT_PATH=$CODEX_MUX_SCRIPT_PATH"
 echo "  CODEX_MUX_CODEX_EXE=$CODEX_MUX_CODEX_EXE"
 echo "  CODEX_MUX_NODE_EXE=$CODEX_MUX_NODE_EXE"
 echo "  CODEX_HOME=$CODEX_HOME"
-echo "  Endpoint file: $CODEX_HOME/app-server-mux/endpoint.json"
+echo "  Runtime dir: $CODEX_MOBILE_RUNTIME_DIR"
+echo "  Endpoint file: $CODEX_MUX_ENDPOINT_FILE"
 
 if [[ "$PRINT_ONLY" -eq 1 ]]; then
   exit 0
@@ -149,4 +154,7 @@ exec /usr/bin/open -n \
   --env "CODEX_MUX_SCRIPT_PATH=$CODEX_MUX_SCRIPT_PATH" \
   --env "CODEX_MUX_CODEX_EXE=$CODEX_MUX_CODEX_EXE" \
   --env "CODEX_MUX_NODE_EXE=$CODEX_MUX_NODE_EXE" \
+  --env "CODEX_MOBILE_RUNTIME_DIR=$CODEX_MOBILE_RUNTIME_DIR" \
+  --env "CODEX_MUX_RUNTIME_DIR=$CODEX_MUX_RUNTIME_DIR" \
+  --env "CODEX_MUX_ENDPOINT_FILE=$CODEX_MUX_ENDPOINT_FILE" \
   "$CODEX_APP_PATH"

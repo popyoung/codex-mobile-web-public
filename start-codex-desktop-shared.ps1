@@ -11,8 +11,9 @@ param(
 $ErrorActionPreference = "Stop"
 
 $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$runtimeRoot = if ($env:CODEX_MOBILE_RUNTIME_DIR) { $env:CODEX_MOBILE_RUNTIME_DIR } else { Join-Path $env:USERPROFILE ".codex-mobile-web" }
+$runtimeRoot = if ($env:CODEX_MOBILE_RUNTIME_DIR) { $env:CODEX_MOBILE_RUNTIME_DIR } else { Join-Path $scriptRoot ".runtime" }
 $runtimeCodexExe = Join-Path $runtimeRoot "codex.exe"
+New-Item -ItemType Directory -Force -Path $runtimeRoot | Out-Null
 
 function Find-CSharpCompiler {
     $candidates = @(
@@ -103,7 +104,8 @@ if (($RealCodexExe -match '[\\/]') -and -not (Test-Path -LiteralPath $RealCodexE
     throw "Real Codex executable not found: $RealCodexExe"
 }
 
-$endpointFile = Join-Path $env:USERPROFILE ".codex\app-server-mux\endpoint.json"
+$muxRuntimeDir = Join-Path $runtimeRoot "app-server-mux"
+$endpointFile = Join-Path $muxRuntimeDir "endpoint.json"
 if ($ForceRestartMux) {
     if (Test-Path -LiteralPath $endpointFile) {
         try {
@@ -141,6 +143,9 @@ if ([string]::IsNullOrWhiteSpace($CodexDesktopExe) -or -not (Test-Path -LiteralP
 $env:CODEX_CLI_PATH = $MuxCommand
 $env:CODEX_MUX_SCRIPT_PATH = $MuxScript
 $env:CODEX_MUX_CODEX_EXE = $RealCodexExe
+$env:CODEX_MOBILE_RUNTIME_DIR = $runtimeRoot
+$env:CODEX_MUX_RUNTIME_DIR = $muxRuntimeDir
+$env:CODEX_MUX_ENDPOINT_FILE = $endpointFile
 if ($NoMuxKeepAlive) {
     Remove-Item Env:\CODEX_MUX_KEEP_ALIVE -ErrorAction SilentlyContinue
 } else {

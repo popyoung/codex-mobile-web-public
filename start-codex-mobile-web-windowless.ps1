@@ -22,7 +22,7 @@ if (-not [string]::IsNullOrWhiteSpace($UserProfilePath)) {
         $env:CODEX_HOME = Join-Path $UserProfilePath ".codex"
     }
     if ([string]::IsNullOrWhiteSpace($env:CODEX_MOBILE_RUNTIME_DIR)) {
-        $env:CODEX_MOBILE_RUNTIME_DIR = Join-Path $UserProfilePath ".codex-mobile-web"
+        $env:CODEX_MOBILE_RUNTIME_DIR = Join-Path $scriptRoot ".runtime"
     }
 }
 
@@ -59,12 +59,12 @@ if (-not [string]::IsNullOrWhiteSpace($env:CODEX_MOBILE_GIT_SAFE_DIRECTORIES)) {
     $configuredSafeDirs = @(
         (Join-Path (Join-Path $UserProfilePath "Documents") "*"),
         (Join-Path $UserProfilePath ".codex"),
-        (Join-Path $UserProfilePath ".codex-mobile-web")
+        (Join-Path $scriptRoot ".runtime")
     )
 }
 Add-GitSafeDirectoryEnv -Directories $configuredSafeDirs
 
-$runtimeRoot = if ($env:CODEX_MOBILE_RUNTIME_DIR) { $env:CODEX_MOBILE_RUNTIME_DIR } else { Join-Path $env:USERPROFILE ".codex-mobile-web" }
+$runtimeRoot = if ($env:CODEX_MOBILE_RUNTIME_DIR) { $env:CODEX_MOBILE_RUNTIME_DIR } else { Join-Path $scriptRoot ".runtime" }
 New-Item -ItemType Directory -Force -Path $runtimeRoot | Out-Null
 
 if ([string]::IsNullOrWhiteSpace($LogPath)) {
@@ -112,7 +112,7 @@ function Start-StandaloneMuxIfNeeded {
     )
 
     $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $ProfilePath ".codex" }
-    $muxRuntimeDir = Join-Path $codexHome "app-server-mux"
+    $muxRuntimeDir = Join-Path $RuntimePath "app-server-mux"
     $endpointFile = Join-Path $muxRuntimeDir "endpoint.json"
     if (Test-MuxEndpoint -EndpointFile $endpointFile) {
         "[$(Get-Date -Format "yyyy-MM-dd HH:mm:ss zzz")] Reusing existing mux endpoint: $endpointFile" | Add-Content -LiteralPath $LogPath -Encoding Unicode

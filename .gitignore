@@ -1,4 +1,5 @@
 node_modules/
+.runtime/
 npm-debug.log*
 yarn-error.log*
 pnpm-debug.log*

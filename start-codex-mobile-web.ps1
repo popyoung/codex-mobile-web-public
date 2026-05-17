@@ -9,8 +9,9 @@ param(
 $ErrorActionPreference = "Stop"
 
 $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$runtimeRoot = if ($env:CODEX_MOBILE_RUNTIME_DIR) { $env:CODEX_MOBILE_RUNTIME_DIR } else { Join-Path $env:USERPROFILE ".codex-mobile-web" }
+$runtimeRoot = if ($env:CODEX_MOBILE_RUNTIME_DIR) { $env:CODEX_MOBILE_RUNTIME_DIR } else { Join-Path $scriptRoot ".runtime" }
 $runtimeCodexExe = Join-Path $runtimeRoot "codex.exe"
+New-Item -ItemType Directory -Force -Path $runtimeRoot | Out-Null
 
 if ([string]::IsNullOrWhiteSpace($CodexExe)) {
     if (Test-Path -LiteralPath $runtimeCodexExe) {
@@ -27,6 +28,7 @@ if (($CodexExe -match '[\\/]') -and -not (Test-Path -LiteralPath $CodexExe)) {
 $env:CODEX_MOBILE_HOST = $HostAddress
 $env:CODEX_MOBILE_PORT = [string]$Port
 $env:CODEX_MOBILE_CODEX_EXE = $CodexExe
+$env:CODEX_MOBILE_RUNTIME_DIR = $runtimeRoot
 if ($RequireSharedAppServer) {
     $env:CODEX_MOBILE_REQUIRE_SHARED_APP_SERVER = "1"
 }
@@ -36,6 +38,7 @@ if ($NoAuth) {
 
 Write-Host "Starting Codex Mobile Web on http://$HostAddress`:$Port"
 Write-Host "Codex exe: $CodexExe"
+Write-Host "Runtime dir: $runtimeRoot"
 if ($RequireSharedAppServer) {
     Write-Host "Shared app-server is required; managed fallback is disabled."
 }

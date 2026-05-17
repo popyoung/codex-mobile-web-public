@@ -35,9 +35,9 @@ function Test-ContainsPath {
 
 $WorkspacePath = Resolve-ExistingPath $WorkspacePath
 $UserProfilePath = Resolve-ExistingPath $UserProfilePath
-$RuntimeRoot = Join-Path $UserProfilePath ".codex-mobile-web"
+$RuntimeRoot = if ($env:CODEX_MOBILE_RUNTIME_DIR) { $env:CODEX_MOBILE_RUNTIME_DIR } else { Join-Path $WorkspacePath ".runtime" }
 $CodexHome = Join-Path $UserProfilePath ".codex"
-$EndpointFile = Join-Path $CodexHome "app-server-mux\endpoint.json"
+$EndpointFile = Join-Path (Join-Path $RuntimeRoot "app-server-mux") "endpoint.json"
 $LogPath = Join-Path $RuntimeRoot "shared-chain-restart.log"
 
 $ServerPath = Join-Path $WorkspacePath "server.js"

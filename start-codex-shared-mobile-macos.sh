@@ -8,7 +8,7 @@ START_PORT="${CODEX_MOBILE_START_PORT:-8789}"
 END_PORT="${CODEX_MOBILE_END_PORT:-8899}"
 RESERVED_PORTS="${CODEX_MOBILE_RESERVED_PORTS-8797}"
 CODEX_HOME_VALUE="${CODEX_HOME:-$HOME/.codex}"
-RUNTIME_ROOT="${CODEX_MOBILE_RUNTIME_DIR:-$HOME/.codex-mobile-web}"
+RUNTIME_ROOT="${CODEX_MOBILE_RUNTIME_DIR:-$SCRIPT_DIR/.runtime}"
 LOG_DIR="${CODEX_MOBILE_LOG_DIR:-$RUNTIME_ROOT/logs}"
 PID_DIR="${CODEX_MOBILE_PID_DIR:-$RUNTIME_ROOT}"
 FORCE_QUIT=1
@@ -178,7 +178,7 @@ DESKTOP_LOG="$LOG_DIR/codex-desktop-shared.log"
 MOBILE_LOG="$LOG_DIR/mobile-web.log"
 DESKTOP_PID_FILE="$PID_DIR/codex-desktop-shared.pid"
 MOBILE_PID_FILE="$PID_DIR/mobile-web.pid"
-ENDPOINT_FILE="$CODEX_HOME_VALUE/app-server-mux/endpoint.json"
+ENDPOINT_FILE="$RUNTIME_ROOT/app-server-mux/endpoint.json"
 ACCESS_KEY_FILE="$RUNTIME_ROOT/access_key"
 
 echo "Codex shared mobile launch plan:"
@@ -242,7 +242,7 @@ fi
 echo
 echo "Check shared mux:"
 echo "  cat \"$ENDPOINT_FILE\""
-echo "  tail -100 \"$CODEX_HOME_VALUE/app-server-mux/mux.log\""
+echo "  tail -100 \"$RUNTIME_ROOT/app-server-mux/mux.log\""
 echo
 echo "Stop Mobile Web launched by this script:"
 echo "  kill \"$(cat "$MOBILE_PID_FILE")\""

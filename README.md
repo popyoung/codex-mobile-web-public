@@ -78,7 +78,7 @@ http://100.x.y.z:8787
 The startup script prefers this local runtime binary when it exists:
 
 ```text
-%USERPROFILE%\.codex-mobile-web\codex.exe
+<repo>\.runtime\codex.exe
 ```
 
 If that file does not exist, it falls back to `codex` from `PATH`.
@@ -116,17 +116,19 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-codex-mobile-w
 
 The daily `Codex Mobile Web Shared Chain Restart` scheduled task is no longer installed by default. The same scoped restart is now exposed as a manual control in the mobile sidebar: the header shows a small `Restart` button next to the version/update pill, and tapping it asks for confirmation before restarting.
 
-The manual restart calls the authenticated `POST /api/restart/shared-chain` endpoint. The endpoint launches `restart-codex-mobile-shared-chain.ps1` after the HTTP response has been sent, so the page can show the confirmation result before the current Node listener exits. The script stops only the Codex Mobile Web shared chain: the `Codex Mobile Web` startup task, this workspace's hidden/windowless launchers, this workspace's `server.js`, this workspace's mux process, and `%USERPROFILE%\.codex-mobile-web\codex.exe app-server`. It removes the stale mux endpoint file, starts `Codex Mobile Web` again, and waits for HTTP plus mux readiness.
+The manual restart calls the authenticated `POST /api/restart/shared-chain` endpoint. The endpoint launches `restart-codex-mobile-shared-chain.ps1` after the HTTP response has been sent, so the page can show the confirmation result before the current Node listener exits. The script stops only the Codex Mobile Web shared chain: the `Codex Mobile Web` startup task, this workspace's hidden/windowless launchers, this workspace's `server.js`, this workspace's mux process, and `<repo>\.runtime\codex.exe app-server`. It removes the stale mux endpoint file, starts `Codex Mobile Web` again, and waits for HTTP plus mux readiness.
 
-This manual restart intentionally does not restart WSL, Codex Desktop, or unrelated local services. Logs are written to `%USERPROFILE%\.codex-mobile-web\shared-chain-restart.log`.
+This manual restart intentionally does not restart WSL, Codex Desktop, or unrelated local services. Logs are written to `<repo>\.runtime\shared-chain-restart.log`.
 
 The task still uses your normal Codex data paths by passing the installing user's profile path into the launcher:
 
 ```text
 USERPROFILE=<your Windows user profile>
 CODEX_HOME=<your Windows user profile>\.codex
-CODEX_MOBILE_RUNTIME_DIR=<your Windows user profile>\.codex-mobile-web
+CODEX_MOBILE_RUNTIME_DIR=<repo>\.runtime
 ```
+
+`CODEX_MOBILE_RUNTIME_DIR` defaults to `<repo>\.runtime`. Override it only if you intentionally want runtime state elsewhere.
 
 The task runs `wscript.exe` against `start-codex-mobile-web-hidden.vbs`, which then starts PowerShell with window style `Hidden` and waits for it. The PowerShell wrapper starts a standalone mux endpoint when shared-stream mode is required, then starts Mobile Web.
 
@@ -145,7 +147,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-codex-mobile-w
 The windowless launcher appends runtime logs to:
 
 ```text
-%USERPROFILE%\.codex-mobile-web\codex-mobile-web.startup.log
+<repo>\.runtime\codex-mobile-web.startup.log
 ```
 
 To remove the Windows login startup task:
@@ -221,8 +223,7 @@ Key source priority:
 1. `CODEX_MOBILE_KEY`
 2. `CODEX_MOBILE_KEY_FILE`
 3. Default runtime key file:
-   - Windows: `%USERPROFILE%\.codex-mobile-web\access_key`
-   - macOS: `$HOME/.codex-mobile-web/access_key`
+   - Windows/macOS: `<repo>/.runtime/access_key`
 
 If `CODEX_MOBILE_KEY` is not set and the key file does not exist, the server creates a durable random key on first start. The implementation uses 18 random bytes encoded as `base64url`, then writes the result to the key file with restrictive file permissions where the OS supports them.
 
@@ -247,25 +248,25 @@ Read the key:
 Windows PowerShell:
 
 ```powershell
-Get-Content "$env:USERPROFILE\.codex-mobile-web\access_key"
+Get-Content ".\.runtime\access_key"
 ```
 
 Copy the key directly to the Windows clipboard:
 
 ```powershell
-Get-Content "$env:USERPROFILE\.codex-mobile-web\access_key" | Set-Clipboard
+Get-Content ".\.runtime\access_key" | Set-Clipboard
 ```
 
 macOS:
 
 ```bash
-cat "$HOME/.codex-mobile-web/access_key"
+cat ./.runtime/access_key
 ```
 
 Copy the key directly to the macOS clipboard:
 
 ```bash
-cat "$HOME/.codex-mobile-web/access_key" | pbcopy
+cat ./.runtime/access_key | pbcopy
 ```
 
 If the key file does not exist yet, start the server once. It is created during startup.
@@ -312,8 +313,7 @@ The composer supports images and files.
 
 Default upload directory:
 
-- Windows: `%USERPROFILE%\.codex-mobile-web\uploads`
-- macOS: `$HOME/.codex-mobile-web/uploads`
+- Windows/macOS: `<repo>/.runtime/uploads`
 
 Environment overrides:
 
@@ -642,7 +642,7 @@ This section summarizes the current integration behavior for someone cloning or 
 - Clicking an available update asks for confirmation and then runs a fast-forward-only update. It refuses to run when the current branch is not the configured branch, the working tree is dirty, or the local branch is ahead/diverged.
 - After a successful fast-forward, the server sends the HTTP response and exits after a short delay. The normal Windows hidden startup wrapper supervises the listener and starts it again from the updated files.
 - Manual starts such as `node server.js`, `npm start`, or a one-shot shell command do not include a supervisor. Those deployments apply the update, exit the old Node process, and then require the operator to manually restart the same service command.
-- The update action only changes tracked repository files. Runtime state such as `%USERPROFILE%\.codex-mobile-web\access_key`, uploads, VAPID keys, and subscriptions remain outside the repository and are not overwritten.
+- The update action only changes tracked repository files. Runtime state under `<repo>/.runtime`, such as `access_key`, uploads, VAPID keys, subscriptions, and logs, remains untracked and is not overwritten.
 
 中文说明：
 
@@ -693,7 +693,7 @@ The bridge is implemented by `codex-app-server-mux.js`:
 6. The mux writes an endpoint file under the Codex state directory:
 
 ```text
-<CODEX_HOME>/app-server-mux/endpoint.json
+<repo>/.runtime/app-server-mux/endpoint.json
 ```
 
 7. Mobile Web detects that endpoint file and connects to the same mux-backed app-server stream.
@@ -739,7 +739,7 @@ This stops the mux PID recorded in the endpoint file before launching Desktop, s
 The mux writes its endpoint file here:
 
 ```text
-%USERPROFILE%\.codex\app-server-mux\endpoint.json
+<repo>\.runtime\app-server-mux\endpoint.json
 ```
 
 Mobile Web auto-detects that endpoint. If Mobile Web was already running before the mux was available, restart Mobile Web or call:
@@ -854,7 +854,7 @@ After launching Desktop with the shared launcher:
 1. Confirm the mux endpoint file exists:
 
 ```bash
-cat "$HOME/.codex/app-server-mux/endpoint.json"
+cat ./.runtime/app-server-mux/endpoint.json
 ```
 
 Expected shape:
@@ -877,7 +877,7 @@ Expected shape:
 2. Confirm the mux log exists and does not show fatal startup errors:
 
 ```bash
-tail -100 "$HOME/.codex/app-server-mux/mux.log"
+tail -100 ./.runtime/app-server-mux/mux.log
 ```
 
 3. Start Mobile Web:
@@ -937,7 +937,7 @@ Requirements:
 - Open Mobile Web through HTTPS. iOS Safari/PWA push does not work on plain LAN HTTP.
 - On iOS, add the HTTPS Mobile Web page to the Home Screen and open it from the Home Screen icon before enabling notifications.
 - Allow notifications in iOS when prompted.
-- Keep the Web Push runtime files local under `%USERPROFILE%\.codex-mobile-web`; do not commit them.
+- Keep the Web Push runtime files local under `<repo>/.runtime`; do not commit them.
 - No Apple Developer account is required for standards-based Web Push. Apple Push is contacted through the browser's Web Push subscription endpoint.
 - No public HTTP registration step is required. The only public-facing requirement is that the phone opens Mobile Web from a valid HTTPS origin.
 
@@ -968,8 +968,8 @@ Notification behavior:
 
 VAPID details:
 
-- VAPID keys are generated automatically and stored in `%USERPROFILE%\.codex-mobile-web\web-push-vapid.json`.
-- Subscriptions are stored in `%USERPROFILE%\.codex-mobile-web\web-push-subscriptions.json`.
+- VAPID keys are generated automatically and stored in `<repo>/.runtime/web-push-vapid.json`.
+- Subscriptions are stored in `<repo>/.runtime/web-push-subscriptions.json`.
 - `CODEX_MOBILE_PUSH_SUBJECT` can override the VAPID subject.
 - Do not use a `localhost` VAPID subject for Apple Push. Apple can reject it with `BadJwtToken`; the default subject is a non-localhost contact URI.
 - The generated VAPID private key and browser subscription endpoints are local runtime state. They must not be committed to a public repository, pasted into issues, or copied into shared handoff files.
@@ -979,6 +979,7 @@ VAPID details:
 | Variable | Purpose |
 | --- | --- |
 | `CODEX_HOME` | Codex state directory. Defaults to user home `.codex` in `server.js` and `codex-app-server-mux.js`. |
+| `CODEX_MOBILE_RUNTIME_DIR` | Mobile Web runtime directory for access keys, uploads, logs, Web Push state, npm cache, mux endpoint files, and other local files. Defaults to `<repo>/.runtime`. |
 | `CODEX_MOBILE_HOST` | Web server bind host. Use `0.0.0.0` for phone access. |
 | `CODEX_MOBILE_PORT` | Web server port, default `8787`. |
 | `CODEX_MOBILE_RESERVED_PORTS` | Comma-separated ports skipped by `start-codex-shared-mobile-macos.sh` auto mode, default `8797`. Use this when other local Agent web apps reserve fixed ports. |
@@ -1045,7 +1046,7 @@ VAPID details:
 3. If strict shared-stream mode is enabled, check that the mux endpoint file exists:
 
 ```text
-%USERPROFILE%\.codex\app-server-mux\endpoint.json
+<repo>\.runtime\app-server-mux\endpoint.json
 ```
 
 4. If the endpoint points to an old mux after code changes, fully quit Desktop and use `-ForceRestartMux`.
@@ -1074,7 +1075,7 @@ VAPID details:
 
 ## Safety Notes
 
-- Do not commit `.codex`, `.codex-mobile-web`, access keys, uploaded files, logs, or local binaries.
+- Do not commit `.codex`, `.runtime`, access keys, uploaded files, logs, or local binaries.
 - Do not bind to `0.0.0.0` on an untrusted network unless auth is enabled and the network exposure is intentional.
 - Do not expose this server directly to the public internet.
 - Do not patch a system Codex Desktop installation. Use reversible launchers or environment variables.
