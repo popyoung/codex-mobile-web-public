@@ -68,3 +68,14 @@ test("connect page uses QR login with a URL fragment key", () => {
   assert.match(appJs, /hashParams\.get\("key"\)/);
   assert.match(appJs, /window\.history\.replaceState/);
 });
+
+test("ntfy notifications are additive to web push and include approvals", () => {
+  assert.match(serverJs, /CODEX_MOBILE_NTFY_URL/);
+  assert.match(serverJs, /function notifyConfig\(\)/);
+  assert.match(serverJs, /notify:\s*notifyPublicStatus\(\)/);
+  assert.match(serverJs, /url\.pathname === "\/api\/notify\/test"/);
+  assert.match(serverJs, /sendWebPushToAll\(payload\)/);
+  assert.match(serverJs, /sendNtfyTurnCompleted\(meta/);
+  assert.match(serverJs, /maybeSendServerRequestNotification\(request\)/);
+  assert.match(serverJs, /ACTIONABLE_APPROVAL_METHODS\.has\(request\.method\)/);
+});

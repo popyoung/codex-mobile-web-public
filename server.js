@@ -52,6 +52,16 @@ const PUSH_SUBSCRIPTIONS_FILE = process.env.CODEX_MOBILE_PUSH_SUBSCRIPTIONS_FILE
 const DEFAULT_PUSH_SUBJECT = "mailto:codex-mobile-web@example.com";
 const PUSH_SUBJECT = normalizePushSubject(process.env.CODEX_MOBILE_PUSH_SUBJECT || DEFAULT_PUSH_SUBJECT);
 const PUSH_TTL_SECONDS = Math.max(30, Number(process.env.CODEX_MOBILE_PUSH_TTL_SECONDS || "3600"));
+const NOTIFY_CONFIG_FILE = process.env.CODEX_MOBILE_NOTIFY_CONFIG_FILE || path.join(RUNTIME_ROOT, "notify.json");
+const NOTIFY_DISABLED = /^(1|true|yes|on)$/i.test(process.env.CODEX_MOBILE_NOTIFY_DISABLED || "");
+const NOTIFY_TIMEOUT_MS = Math.max(1000, Number(process.env.CODEX_MOBILE_NOTIFY_TIMEOUT_MS || "8000"));
+const NTFY_URL = process.env.CODEX_MOBILE_NTFY_URL || "";
+const NTFY_SERVER = process.env.CODEX_MOBILE_NTFY_SERVER || "";
+const NTFY_TOPIC = process.env.CODEX_MOBILE_NTFY_TOPIC || "";
+const NTFY_TOKEN = process.env.CODEX_MOBILE_NTFY_TOKEN || "";
+const NTFY_AUTHORIZATION = process.env.CODEX_MOBILE_NTFY_AUTHORIZATION || "";
+const NTFY_PRIORITY = process.env.CODEX_MOBILE_NTFY_PRIORITY || "";
+const NTFY_TAGS = process.env.CODEX_MOBILE_NTFY_TAGS || "";
 const MOBILE_WEB_LOG_FILE = process.env.CODEX_MOBILE_WEB_LOG_FILE || path.join(RUNTIME_ROOT, "logs", "mobile-web.log");
 const MOBILE_WEB_LOG_MAX_BYTES = Math.max(
   1024 * 1024,
@@ -2411,6 +2421,16 @@ function notificationUrlForThread(threadId) {
   return id ? `/?thread=${encodeURIComponent(id)}` : "/";
 }
 
+function externalNotificationUrl(pathname = "/") {
+  const base = configuredPublicBaseUrl();
+  if (!base) return "";
+  try {
+    return new URL(pathname || "/", `${base}/`).href;
+  } catch (_) {
+    return "";
+  }
+}
+
 function compactOneLine(value, maxChars = 80) {
   const text = String(value || "").replace(/\s+/g, " ").trim();
   if (text.length <= maxChars) return text;
@@ -2438,6 +2458,166 @@ function pushTimestamp(ms = Date.now()) {
   } catch (_) {
     return new Date(time).toISOString();
   }
+}
+
+function normalizeNtfyUrl(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  try {
+    const url = new URL(text);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return "";
+    url.hash = "";
+    return url.href;
+  } catch (_) {
+    return "";
+  }
+}
+
+function normalizeNtfyTopic(value) {
+  return String(value || "").trim().replace(/^\/+|\/+$/g, "");
+}
+
+function notifyConfig() {
+  const fileConfig = readJsonFile(NOTIFY_CONFIG_FILE, {});
+  const config = fileConfig && typeof fileConfig === "object" && !Array.isArray(fileConfig) ? fileConfig : {};
+  const disabled = NOTIFY_DISABLED || /^(1|true|yes|on)$/i.test(String(config.disabled || ""));
+  if (disabled || config.enabled === false) {
+    return { type: "ntfy", enabled: false, reason: "disabled" };
+  }
+  if (config.type && String(config.type).toLowerCase() !== "ntfy") {
+    return { type: String(config.type), enabled: false, reason: "unsupported-type" };
+  }
+
+  let url = normalizeNtfyUrl(lastString(
+    NTFY_URL,
+    config.ntfyUrl,
+    config.ntfyURL,
+    config.topicUrl,
+    config.url,
+  ));
+  const server = normalizeNtfyUrl(lastString(NTFY_SERVER, config.ntfyServer, config.server));
+  const topic = normalizeNtfyTopic(lastString(NTFY_TOPIC, config.ntfyTopic, config.topic));
+  if (!url && server && topic) {
+    url = normalizeNtfyUrl(`${server.replace(/\/+$/g, "")}/${encodeURIComponent(topic)}`);
+  }
+  if (!url) {
+    return { type: "ntfy", enabled: false, reason: "not-configured" };
+  }
+  return {
+    type: "ntfy",
+    enabled: true,
+    url,
+    token: lastString(NTFY_TOKEN, config.ntfyToken, config.token),
+    authorization: lastString(NTFY_AUTHORIZATION, config.ntfyAuthorization, config.authorization),
+    priority: lastString(NTFY_PRIORITY, config.ntfyPriority, config.priority),
+    tags: lastString(NTFY_TAGS, config.ntfyTags, config.tags),
+  };
+}
+
+function notifyPublicStatus() {
+  const config = notifyConfig();
+  return {
+    type: "ntfy",
+    enabled: Boolean(config.enabled),
+    configured: Boolean(config.enabled),
+    reason: config.enabled ? null : config.reason || "not-configured",
+  };
+}
+
+function ntfyHeaders(config, message = {}) {
+  const headers = {
+    "Content-Type": "text/plain; charset=utf-8",
+  };
+  const title = compactOneLine(message.title || "Codex Mobile Web", 80);
+  const priority = compactOneLine(message.priority || config.priority || "", 24);
+  const tags = compactOneLine(message.tags || config.tags || "", 80);
+  const click = normalizeNtfyUrl(message.click || "");
+  if (title) headers.Title = title;
+  if (priority) headers.Priority = priority;
+  if (tags) headers.Tags = tags;
+  if (click) headers.Click = click;
+  if (config.authorization) headers.Authorization = config.authorization;
+  else if (config.token) headers.Authorization = `Bearer ${config.token}`;
+  return headers;
+}
+
+async function sendNtfyNotification(message = {}) {
+  const config = notifyConfig();
+  if (!config.enabled) return { sent: 0, skipped: true, reason: config.reason || "not-configured" };
+  if (typeof fetch !== "function") return { sent: 0, skipped: true, reason: "fetch-unavailable" };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), NOTIFY_TIMEOUT_MS);
+  try {
+    const response = await fetch(config.url, {
+      method: "POST",
+      headers: ntfyHeaders(config, message),
+      body: String(message.body || ""),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`ntfy returned ${response.status}`);
+    }
+    return { sent: 1, skipped: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function sendNtfyNotificationLater(message, context) {
+  sendNtfyNotification(message).catch((err) => {
+    console.error(`[ntfy] ${context || "notification"} failed: ${err.message || String(err)}`);
+  });
+}
+
+function serverRequestNotificationTitle(request) {
+  if (request && ACTIONABLE_APPROVAL_METHODS.has(request.method)) return "Codex approval needed";
+  if (request && ACTIONABLE_USER_INPUT_METHODS.has(request.method)) return "Codex input needed";
+  return "Codex attention needed";
+}
+
+function serverRequestNotificationBody(request) {
+  const compact = compactApprovalParams((request && request.method) || "", (request && request.params) || {});
+  const lines = [];
+  if (compact.command) lines.push(`Command: ${compact.command}`);
+  if (compact.cwd) lines.push(`CWD: ${compact.cwd}`);
+  if (Array.isArray(compact.fileNames) && compact.fileNames.length) lines.push(`Files: ${compact.fileNames.join(", ")}`);
+  if (compact.grantRoot) lines.push(`Grant root: ${compact.grantRoot}`);
+  if (compact.permissions) lines.push(`Permissions: ${compactOneLine(JSON.stringify(compact.permissions), 500)}`);
+  if (compact.reason) lines.push(`Reason: ${compact.reason}`);
+  if (compact.title) lines.push(`Title: ${compact.title}`);
+  if (compact.message) lines.push(`Message: ${compact.message}`);
+  if (Array.isArray(compact.questions) && compact.questions.length) {
+    const questions = compact.questions
+      .map((question) => compactOneLine(question.question || question.header || question.id, 220))
+      .filter(Boolean)
+      .join(" | ");
+    if (questions) lines.push(`Questions: ${questions}`);
+  }
+  if (!lines.length) lines.push(compactOneLine(JSON.stringify(compact), 800) || "Pending request");
+  return truncateMiddle(lines.join("\n"), 1800, "ntfy notification");
+}
+
+function maybeSendServerRequestNotification(request) {
+  if (!request || !ACTIONABLE_SERVER_REQUEST_METHODS.has(request.method)) return;
+  sendNtfyNotificationLater({
+    title: serverRequestNotificationTitle(request),
+    body: serverRequestNotificationBody(request),
+    priority: "high",
+    tags: "warning",
+    click: externalNotificationUrl("/"),
+  }, "server request notification");
+}
+
+function sendNtfyTurnCompleted(meta, details = {}) {
+  const completedAt = Number(details.completedAt || (meta && meta.completedAt) || Date.now());
+  const threadTitle = compactOneLine(details.threadTitle || (meta && meta.threadTitle) || "Codex thread", 180);
+  const body = `${threadTitle}\nTurn completed - ${pushTimestamp(completedAt)}`;
+  return sendNtfyNotification({
+    title: "Codex turn completed",
+    body,
+    tags: "white_check_mark",
+    click: externalNotificationUrl(notificationUrlForThread(meta && meta.threadId)),
+  });
 }
 
 function pushThreadId(params) {
@@ -2657,6 +2837,9 @@ function maybeSendTurnCompletedPush(method, params) {
   };
   sendWebPushToAll(payload).catch((err) => {
     console.error(`[web push] turn completed notification failed: ${err.message || String(err)}`);
+  });
+  sendNtfyTurnCompleted(meta, { turnId, threadTitle, completedAt }).catch((err) => {
+    console.error(`[ntfy] turn completed notification failed: ${err.message || String(err)}`);
   });
 }
 
@@ -3391,6 +3574,7 @@ class CodexAppServerClient {
       respondedAt: null,
     };
     this.serverRequests.set(key, request);
+    maybeSendServerRequestNotification(request);
     broadcast({ type: "serverRequest", request: publicServerRequest(request) });
   }
 
@@ -4989,6 +5173,7 @@ async function handleApi(req, res) {
       rateLimits: latestRateLimits,
       rateLimitsByModel: rateLimitsByModelObject(),
       push: pushSubscriptionPublicStatus(),
+      notify: notifyPublicStatus(),
       update: {
         enabled: !APP_UPDATE_DISABLED,
         remote: APP_UPDATE_REMOTE,
@@ -5093,6 +5278,20 @@ async function handleApi(req, res) {
       data: { url: "/" },
     });
     sendJson(res, 200, Object.assign({ ok: true }, result));
+    return;
+  }
+  if (url.pathname === "/api/notify/status" && req.method === "GET") {
+    sendJson(res, 200, notifyPublicStatus());
+    return;
+  }
+  if (url.pathname === "/api/notify/test" && req.method === "POST") {
+    const result = await sendNtfyNotification({
+      title: "Codex Mobile Web",
+      body: `Test ntfy notification - ${pushTimestamp(Date.now())}`,
+      tags: "test_tube",
+      click: externalNotificationUrl("/"),
+    });
+    sendJson(res, 200, Object.assign({ ok: Boolean(result.sent) }, result));
     return;
   }
   if (url.pathname === "/api/status") {

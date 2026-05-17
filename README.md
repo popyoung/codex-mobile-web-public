@@ -992,6 +992,31 @@ VAPID details:
 - Do not use a `localhost` VAPID subject for Apple Push. Apple can reject it with `BadJwtToken`; the default subject is a non-localhost contact URI.
 - The generated VAPID private key and browser subscription endpoints are local runtime state. They must not be committed to a public repository, pasted into issues, or copied into shared handoff files.
 
+## ntfy Notifications
+
+ntfy is optional and additive. Web Push remains supported; configuring ntfy only adds another notification path.
+
+Create `<repo>/.runtime/notify.json`:
+
+```json
+{
+  "type": "ntfy",
+  "ntfyUrl": "https://ntfy.sh/your-private-topic"
+}
+```
+
+Or split the endpoint:
+
+```json
+{
+  "type": "ntfy",
+  "ntfyServer": "https://ntfy.sh",
+  "ntfyTopic": "your-private-topic"
+}
+```
+
+Mobile Web sends ntfy notifications when a tracked main-thread turn completes and when Codex needs an actionable approval or input response, including command, file-change, and permission approval requests. Set `CODEX_MOBILE_PUBLIC_BASE_URL` if ntfy notification clicks should open the phone-facing Mobile Web URL.
+
 ## Useful Environment Variables
 
 | Variable | Purpose |
@@ -1038,6 +1063,15 @@ VAPID details:
 | `CODEX_MOBILE_PUSH_TTL_SECONDS` | Web Push TTL in seconds, default `3600`. |
 | `CODEX_MOBILE_PUSH_VAPID_FILE` | Custom runtime path for Web Push VAPID keys. |
 | `CODEX_MOBILE_PUSH_SUBSCRIPTIONS_FILE` | Custom runtime path for stored Web Push subscriptions. |
+| `CODEX_MOBILE_NOTIFY_CONFIG_FILE` | Custom ntfy config JSON path. Defaults to `<repo>/.runtime/notify.json`. |
+| `CODEX_MOBILE_NOTIFY_DISABLED` | Disable ntfy when set to `1`, `true`, `yes`, or `on`. |
+| `CODEX_MOBILE_NTFY_URL` | Full ntfy topic URL, for example `https://ntfy.sh/your-private-topic`. |
+| `CODEX_MOBILE_NTFY_SERVER` | ntfy server base URL used with `CODEX_MOBILE_NTFY_TOPIC`. |
+| `CODEX_MOBILE_NTFY_TOPIC` | ntfy topic used with `CODEX_MOBILE_NTFY_SERVER`. |
+| `CODEX_MOBILE_NTFY_TOKEN` | Bearer token for authenticated ntfy servers. |
+| `CODEX_MOBILE_NTFY_AUTHORIZATION` | Raw `Authorization` header value for authenticated ntfy servers. |
+| `CODEX_MOBILE_NTFY_PRIORITY` | Default ntfy priority header. |
+| `CODEX_MOBILE_NTFY_TAGS` | Default ntfy tags header. |
 | `CODEX_MOBILE_MUX_ENDPOINT_FILE` | Custom mux endpoint file path. |
 | `CODEX_MOBILE_APP_SERVER_WS` | External app-server WebSocket endpoint. |
 | `CODEX_MOBILE_APP_SERVER_TCP` | External app-server JSONL TCP endpoint. |
