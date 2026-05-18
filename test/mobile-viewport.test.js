@@ -72,6 +72,7 @@ test("connect page uses QR login with a URL fragment key", () => {
 test("ntfy notifications are additive to web push and include approvals", () => {
   assert.match(serverJs, /CODEX_MOBILE_NTFY_URL/);
   assert.match(serverJs, /function notifyConfig\(\)/);
+  assert.match(serverJs, /replace\(\s*\/\^\\uFEFF\/,\s*""\)/);
   assert.match(serverJs, /notify:\s*notifyPublicStatus\(\)/);
   assert.match(serverJs, /url\.pathname === "\/api\/notify\/test"/);
   assert.match(serverJs, /sendWebPushToAll\(payload\)/);
