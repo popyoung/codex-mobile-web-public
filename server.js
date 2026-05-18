@@ -2,6 +2,7 @@
 
 const http = require("node:http");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
@@ -163,6 +164,7 @@ const recentMessageSubmissions = new Map();
 const pushObservedTurns = new Map();
 const pushSentTurns = new Map();
 const pushThreadClassCache = new Map();
+const ntfyObservedTurns = new Map();
 const SERVER_REQUEST_METHODS = new Set([
   "item/commandExecution/requestApproval",
   "item/fileChange/requestApproval",
@@ -326,6 +328,27 @@ function normalizeIpAddress(value) {
 function isLocalRequest(req) {
   const remote = normalizeIpAddress(req && req.socket && req.socket.remoteAddress);
   return remote === "127.0.0.1" || remote === "::1" || remote === "localhost";
+}
+
+function networkAddressCandidates() {
+  const candidates = [];
+  for (const entries of Object.values(os.networkInterfaces())) {
+    for (const entry of entries || []) {
+      if (!entry || entry.internal || entry.family !== "IPv4" || !entry.address) continue;
+      if (/^169\.254\./.test(entry.address)) continue;
+      candidates.push(entry.address);
+    }
+  }
+  return candidates;
+}
+
+function lanAddressForPhone() {
+  const candidates = networkAddressCandidates();
+  return candidates.find((address) => /^192\.168\./.test(address))
+    || candidates.find((address) => /^172\.(1[6-9]|2\d|3[01])\./.test(address))
+    || candidates.find((address) => /^10\./.test(address))
+    || candidates[0]
+    || "127.0.0.1";
 }
 
 function configuredPublicBaseUrl() {
@@ -1095,9 +1118,13 @@ function isCompletedStatus(status) {
   return /completed|failed|cancel|error|interrupted/i.test(statusText(status));
 }
 
+function isRunningStatus(status) {
+  return /(running|active|queued|processing|inprogress|in_progress|in-progress)/i.test(statusText(status));
+}
+
 function isLiveTurn(turn) {
   const text = statusText(turn && turn.status).toLowerCase();
-  return /(running|active|queued|processing|inprogress|in_progress|in-progress)/.test(text)
+  return isRunningStatus(text)
     || (text === "interrupted" && turn && !turn.completedAt && !turn.durationMs);
 }
 
@@ -2483,6 +2510,20 @@ function threadIdFromRolloutPath(value) {
   return match ? match[1] : "";
 }
 
+function rolloutPathForThreadId(threadId) {
+  const id = String(threadId || "");
+  if (!id) return "";
+  const roots = [
+    { root: SESSIONS_DIR, options: { maxFiles: 300 } },
+    { root: ARCHIVED_SESSIONS_DIR, options: { maxFiles: 120, maxDepth: 1 } },
+  ];
+  for (const entry of roots) {
+    const match = collectRecentRolloutFiles(entry.root, entry.options).find((file) => file.path.includes(id));
+    if (match && match.path) return match.path;
+  }
+  return "";
+}
+
 function timestampToMs(value) {
   if (value == null || value === "") return 0;
   if (typeof value === "number" && Number.isFinite(value)) {
@@ -2513,8 +2554,13 @@ function notificationUrlForThread(threadId) {
   return id ? `/?thread=${encodeURIComponent(id)}` : "/";
 }
 
+function notificationOpenPathForThread(threadId) {
+  const id = String(threadId || "");
+  return id ? `/open?thread=${encodeURIComponent(id)}` : "/open";
+}
+
 function externalNotificationUrl(pathname = "/") {
-  const base = configuredPublicBaseUrl();
+  const base = configuredPublicBaseUrl() || `http://${lanAddressForPhone()}:${PORT}`;
   if (!base) return "";
   try {
     return new URL(pathname || "/", `${base}/`).href;
@@ -2529,10 +2575,36 @@ function compactOneLine(value, maxChars = 80) {
   return `${text.slice(0, Math.max(1, maxChars - 3))}...`;
 }
 
+function notificationPreviewText(value, maxChars = 260) {
+  const text = String(value || "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  return compactOneLine(text, maxChars);
+}
+
 function shortIdentifier(value) {
   const text = String(value || "").trim();
   if (text.length <= 16) return text;
   return `${text.slice(0, 8)}...${text.slice(-4)}`;
+}
+
+function looksLikeThreadIdentifier(value) {
+  const text = String(value || "").trim();
+  return /^[0-9a-f]{8}\.\.\.[0-9a-f]{4}$/i.test(text)
+    || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text);
+}
+
+function notificationConversationTitle(value) {
+  const title = compactOneLine(value, 120);
+  return title && !looksLikeThreadIdentifier(title) ? title : "";
+}
+
+function notificationSpecificConversationTitle(value) {
+  const title = notificationConversationTitle(value);
+  return title && title !== "Codex Mobile Web" ? title : "";
 }
 
 function pushTimestamp(ms = Date.now()) {
@@ -2620,17 +2692,28 @@ function ntfyHeaders(config, message = {}) {
   const headers = {
     "Content-Type": "text/plain; charset=utf-8",
   };
-  const title = compactOneLine(message.title || "Codex Mobile Web", 80);
   const priority = compactOneLine(message.priority || config.priority || "", 24);
   const tags = compactOneLine(message.tags || config.tags || "", 80);
   const click = normalizeNtfyUrl(message.click || "");
-  if (title) headers.Title = title;
   if (priority) headers.Priority = priority;
   if (tags) headers.Tags = tags;
   if (click) headers.Click = click;
   if (config.authorization) headers.Authorization = config.authorization;
   else if (config.token) headers.Authorization = `Bearer ${config.token}`;
   return headers;
+}
+
+function ntfyPublishUrl(config, message = {}) {
+  const urlString = String((config && config.url) || "");
+  const title = compactOneLine((message && message.title) || "Codex Mobile Web", 80);
+  if (!urlString || !title) return urlString;
+  try {
+    const url = new URL(urlString);
+    url.searchParams.set("title", title);
+    return url.href;
+  } catch (_) {
+    return urlString;
+  }
 }
 
 async function sendNtfyNotification(message = {}) {
@@ -2640,7 +2723,7 @@ async function sendNtfyNotification(message = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), NOTIFY_TIMEOUT_MS);
   try {
-    const response = await fetch(config.url, {
+    const response = await fetch(ntfyPublishUrl(config, message), {
       method: "POST",
       headers: ntfyHeaders(config, message),
       body: String(message.body || ""),
@@ -2655,21 +2738,27 @@ async function sendNtfyNotification(message = {}) {
   }
 }
 
-function sendNtfyNotificationLater(message, context) {
-  sendNtfyNotification(message).catch((err) => {
-    console.error(`[ntfy] ${context || "notification"} failed: ${err.message || String(err)}`);
-  });
+function serverRequestThreadId(request) {
+  const compact = compactApprovalParams((request && request.method) || "", (request && request.params) || {});
+  return String(compact.threadId || pushThreadId((request && request.params) || {}) || "");
 }
 
-function serverRequestNotificationTitle(request) {
-  if (request && ACTIONABLE_APPROVAL_METHODS.has(request.method)) return "Codex approval needed";
+async function serverRequestNotificationTitle(request) {
+  if (request && ACTIONABLE_APPROVAL_METHODS.has(request.method)) {
+    const threadId = serverRequestThreadId(request);
+    return await resolveNtfyThreadTitle({ threadId }, { params: (request && request.params) || {} });
+  }
   if (request && ACTIONABLE_USER_INPUT_METHODS.has(request.method)) return "Codex input needed";
   return "Codex attention needed";
 }
 
-function serverRequestNotificationOpenLine(pathname = "/") {
-  const openUrl = externalNotificationUrl(pathname);
-  return openUrl ? `Open: ${openUrl}` : "Open: set CODEX_MOBILE_PUBLIC_BASE_URL to enable notification links";
+function serverRequestNotificationOpenUrl(request) {
+  return externalNotificationUrl(notificationOpenPathForThread(serverRequestThreadId(request)));
+}
+
+function serverRequestNotificationOpenLine(request) {
+  const openUrl = serverRequestNotificationOpenUrl(request);
+  return openUrl ? `Open Mobile Web: ${openUrl}` : "Open Mobile Web: set CODEX_MOBILE_PUBLIC_BASE_URL to enable notification links";
 }
 
 function serverRequestNotificationBody(request) {
@@ -2677,7 +2766,7 @@ function serverRequestNotificationBody(request) {
   if (request && ACTIONABLE_APPROVAL_METHODS.has(request.method)) {
     return truncateMiddle([
       `Reason: ${compact.reason || "Approval required"}`,
-      serverRequestNotificationOpenLine("/"),
+      serverRequestNotificationOpenLine(request),
     ].join("\n"), 900, "ntfy notification");
   }
   const lines = [];
@@ -2697,25 +2786,205 @@ function serverRequestNotificationBody(request) {
 
 function maybeSendServerRequestNotification(request) {
   if (!request || !ACTIONABLE_SERVER_REQUEST_METHODS.has(request.method)) return;
-  sendNtfyNotificationLater({
-    title: serverRequestNotificationTitle(request),
-    body: serverRequestNotificationBody(request),
-    priority: "high",
-    tags: "warning",
-    click: externalNotificationUrl("/"),
-  }, "server request notification");
+  (async () => {
+    const openUrl = serverRequestNotificationOpenUrl(request);
+    await sendNtfyNotification({
+      title: await serverRequestNotificationTitle(request),
+      body: serverRequestNotificationBody(request),
+      priority: "high",
+      tags: "warning",
+      click: openUrl || externalNotificationUrl("/open"),
+    });
+  })().catch((err) => {
+    console.error(`[ntfy] server request notification failed: ${err.message || String(err)}`);
+  });
 }
 
-function sendNtfyTurnCompleted(meta, details = {}) {
+function notificationContentPartText(part) {
+  if (part == null) return "";
+  if (typeof part === "string") return part;
+  if (typeof part !== "object") return String(part);
+  if (typeof part.text === "string") return part.text;
+  if (typeof part.output_text === "string") return part.output_text;
+  if (typeof part.input_text === "string") return part.input_text;
+  return "";
+}
+
+function notificationMessageContentText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map(notificationContentPartText).filter(Boolean).join("\n");
+}
+
+function assistantTextFromTurnItem(item) {
+  if (!item || typeof item !== "object") return "";
+  if (item.type !== "agentMessage" && item.role !== "assistant") return "";
+  return notificationMessageContentText(item.content) || String(item.text || "");
+}
+
+function latestAssistantTextFromTurn(turn) {
+  const items = Array.isArray(turn && turn.items) ? turn.items : [];
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const text = assistantTextFromTurnItem(items[index]);
+    if (notificationPreviewText(text)) return text;
+  }
+  return "";
+}
+
+function latestAssistantTextFromThread(thread, turnId = "") {
+  const turns = Array.isArray(thread && thread.turns) ? thread.turns : [];
+  const wantedTurnId = String(turnId || "");
+  if (wantedTurnId) {
+    const turn = turns.find((entry) => String((entry && (entry.id || entry.turnId)) || "") === wantedTurnId);
+    const text = latestAssistantTextFromTurn(turn);
+    if (notificationPreviewText(text)) return text;
+  }
+  for (let index = turns.length - 1; index >= 0; index -= 1) {
+    const text = latestAssistantTextFromTurn(turns[index]);
+    if (notificationPreviewText(text)) return text;
+  }
+  return "";
+}
+
+function assistantTextFromRolloutEntry(entry) {
+  const payload = entry && entry.payload;
+  if (!payload || typeof payload !== "object") return null;
+  if (entry.type === "response_item" && payload.type === "message" && payload.role === "assistant") {
+    return {
+      text: notificationMessageContentText(payload.content),
+      phase: String(payload.phase || ""),
+    };
+  }
+  if (entry.type === "event_msg" && payload.type === "agent_message") {
+    return {
+      text: String(payload.message || ""),
+      phase: String(payload.phase || ""),
+    };
+  }
+  return null;
+}
+
+function userTextFromRolloutEntry(entry) {
+  const payload = entry && entry.payload;
+  if (!payload || typeof payload !== "object") return "";
+  if (entry.type === "response_item" && payload.type === "message" && payload.role === "user") {
+    return notificationMessageContentText(payload.content);
+  }
+  if (entry.type === "event_msg" && payload.type === "user_message") {
+    return String(payload.message || "");
+  }
+  return "";
+}
+
+function isSyntheticRolloutUserText(value) {
+  const text = String(value || "").trim();
+  return /^<environment_context>/i.test(text)
+    || /^<developer_context>/i.test(text)
+    || /^<system_context>/i.test(text);
+}
+
+function titleFromRollout(file) {
+  if (!file || typeof file !== "string" || !fs.existsSync(file)) return "";
+  try {
+    const lines = fs.readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean);
+    for (const line of lines) {
+      const text = userTextFromRolloutEntry(parseJsonLine(line));
+      if (isSyntheticRolloutUserText(text)) continue;
+      const title = notificationPreviewText(text, 120);
+      if (title) return title;
+    }
+  } catch (_) {}
+  return "";
+}
+
+function latestAssistantTextFromRollout(file) {
+  if (!file || typeof file !== "string" || !fs.existsSync(file)) return "";
+  try {
+    const stat = fs.statSync(file);
+    const maxBytes = 2 * 1024 * 1024;
+    const start = Math.max(0, stat.size - maxBytes);
+    const fd = fs.openSync(file, "r");
+    try {
+      const buffer = Buffer.alloc(stat.size - start);
+      fs.readSync(fd, buffer, 0, buffer.length, start);
+      const lines = buffer.toString("utf8").split(/\r?\n/).filter(Boolean);
+      let fallback = "";
+      for (let index = lines.length - 1; index >= 0; index -= 1) {
+        const candidate = assistantTextFromRolloutEntry(parseJsonLine(lines[index]));
+        if (!candidate || !notificationPreviewText(candidate.text)) continue;
+        if (candidate.phase !== "commentary") return candidate.text;
+        fallback = fallback || candidate.text;
+      }
+      return fallback;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (_) {
+    return "";
+  }
+}
+
+function rolloutPathForNotification(params, threadId) {
+  const direct = rolloutPathForThread(params && params.thread);
+  if (direct) return direct;
+  const summary = readStateDbThread(threadId) || readStartedThread(threadId);
+  return rolloutPathForThread(summary) || rolloutPathForThreadId(threadId);
+}
+
+function latestAssistantReplyPreview(params, meta = {}) {
+  const turnId = String((meta && meta.turnId) || pushTurnId(params) || "");
+  const threadId = String((meta && meta.threadId) || pushThreadId(params) || "");
+  const fromThread = latestAssistantTextFromThread(params && params.thread, turnId);
+  const fromTurn = latestAssistantTextFromTurn(params && params.turn);
+  const fromRollout = latestAssistantTextFromRollout(rolloutPathForNotification(params, threadId));
+  return notificationPreviewText(fromThread || fromTurn || fromRollout || "", 260);
+}
+
+async function resolveNtfyThreadTitle(meta = {}, details = {}) {
+  const params = details.params || {};
+  const threadId = String(meta.threadId || pushThreadId(params) || "");
+  const direct = notificationSpecificConversationTitle(details.threadTitle)
+    || notificationSpecificConversationTitle(meta.threadTitle)
+    || notificationSpecificConversationTitle(pushThreadTitleFromParams(params));
+  if (direct) return direct;
+
+  const summaryTitle = notificationSpecificConversationTitle(pushThreadSummaryTitle(threadId));
+  if (summaryTitle) return summaryTitle;
+
+  if (threadId) {
+    const appServerSummary = await readThreadSummaryFromAppServer(codex, threadId).catch(() => null);
+    const appServerTitle = notificationSpecificConversationTitle(appServerSummary && (
+      appServerSummary.name
+      || appServerSummary.title
+      || appServerSummary.preview
+    ));
+    if (appServerTitle) {
+      rememberStartedThread(appServerSummary);
+      return appServerTitle;
+    }
+  }
+
+  return "Codex Mobile Web";
+}
+
+async function ntfyTurnCompletedMessage(meta, details = {}) {
   const completedAt = Number(details.completedAt || (meta && meta.completedAt) || Date.now());
-  const threadTitle = compactOneLine(details.threadTitle || (meta && meta.threadTitle) || "Codex thread", 180);
-  const body = `${threadTitle}\nTurn completed - ${pushTimestamp(completedAt)}`;
-  return sendNtfyNotification({
-    title: "Codex turn completed",
-    body,
+  const threadId = String((meta && meta.threadId) || "");
+  const threadTitle = await resolveNtfyThreadTitle(meta, details);
+  const openUrl = externalNotificationUrl(notificationOpenPathForThread(threadId));
+  const replyPreview = notificationPreviewText(details.replyPreview || latestAssistantReplyPreview(details.params || {}, meta), 260);
+  const lines = [replyPreview || `Turn completed - ${pushTimestamp(completedAt)}`];
+  if (openUrl) lines.push(`Open Mobile Web: ${openUrl}`);
+  return {
+    title: threadTitle,
+    body: lines.join("\n"),
     tags: "white_check_mark",
-    click: externalNotificationUrl(notificationUrlForThread(meta && meta.threadId)),
-  });
+    click: openUrl || externalNotificationUrl(notificationUrlForThread(threadId)),
+  };
+}
+
+async function sendNtfyTurnCompleted(meta, details = {}) {
+  return sendNtfyNotification(await ntfyTurnCompletedMessage(meta, details));
 }
 
 function pushThreadId(params) {
@@ -2758,7 +3027,8 @@ function pushThreadSummaryTitle(threadId) {
   const id = String(threadId || "");
   if (!id) return "";
   const summary = readStateDbThread(id) || readStartedThread(id);
-  return compactOneLine(summary && (summary.name || summary.preview));
+  return compactOneLine(summary && (summary.name || summary.preview))
+    || titleFromRollout(rolloutPathForThreadId(id));
 }
 
 function pushThreadTitleFromParams(params) {
@@ -2829,6 +3099,56 @@ function pushTurnMeta(params, existing = null) {
   };
 }
 
+function ntfyTurnKey(threadId, turnId) {
+  return `ntfy:${String(threadId || "")}:${String(turnId || "")}`;
+}
+
+function hasNtfySentTurn(threadId, turnId) {
+  return pushSentTurns.has(ntfyTurnKey(threadId, turnId));
+}
+
+function forgetNtfyObservedTurn(turnId) {
+  const id = String(turnId || "");
+  if (id) ntfyObservedTurns.delete(id);
+}
+
+function pruneNtfyObservedTurns(now = Date.now()) {
+  for (const [turnId, meta] of ntfyObservedTurns) {
+    if (!meta || now - Number(meta.observedAt || 0) > 24 * 60 * 60 * 1000) ntfyObservedTurns.delete(turnId);
+  }
+  while (ntfyObservedTurns.size > 1000) {
+    const firstKey = ntfyObservedTurns.keys().next().value;
+    if (!firstKey) break;
+    ntfyObservedTurns.delete(firstKey);
+  }
+}
+
+function rememberNtfyObservedTurn(params) {
+  const turnId = pushTurnId(params);
+  if (!turnId) return null;
+  const meta = pushTurnMeta(params, ntfyObservedTurns.get(turnId) || null);
+  pruneNtfyObservedTurns();
+  ntfyObservedTurns.set(turnId, meta);
+  return meta;
+}
+
+function maybeSendNtfyTurnCompletedEvent(params) {
+  const turnId = pushTurnId(params);
+  if (!turnId || isOldPushTurnEvent(params, ["completedAt", "updatedAt"])) return false;
+  const observed = ntfyObservedTurns.get(turnId) || null;
+  const meta = pushTurnMeta(params, observed);
+  if (!meta.threadId) return false;
+  meta.completedAt = meta.completedAt || Date.now();
+  if (meta.agentNickname || meta.agentRole) {
+    forgetNtfyObservedTurn(turnId);
+    console.log(`[ntfy] turn completed skipped subagent metadata thread=${shortIdentifier(meta.threadId)} turn=${shortIdentifier(turnId)}`);
+    return false;
+  }
+  const completedAt = meta.completedAt || Date.now();
+  const threadTitle = meta.threadTitle || pushThreadTitle(params, meta.threadId);
+  return sendNtfyTurnCompletedOnce(meta, { turnId, threadTitle, completedAt, params });
+}
+
 function logWebPushDecision(event, decision, meta) {
   if (decision && decision.track && !decision.reason) return;
   const reason = String((decision && decision.reason) || "tracked");
@@ -2883,10 +3203,51 @@ async function sendWebPushToAll(payload) {
   return Object.assign({ sent, failed, removed: dead.size }, lastError ? { lastError } : {});
 }
 
+function isFinalAgentMessageCompletion(method, params) {
+  if (method !== "item/completed") return false;
+  const item = params && params.item;
+  if (!item || item.type !== "agentMessage") return false;
+  return String(item.phase || "final").toLowerCase() === "final";
+}
+
+function sendNtfyTurnCompletedOnce(meta, details = {}) {
+  const turnId = String(details.turnId || (meta && meta.turnId) || "");
+  if (!turnId) return false;
+  const threadId = String((meta && meta.threadId) || "");
+  const key = ntfyTurnKey(threadId, turnId);
+  if (pushSentTurns.has(key)) return false;
+  pushSentTurns.set(key, Date.now());
+  forgetNtfyObservedTurn(turnId);
+  sendNtfyTurnCompleted(meta, details).catch((err) => {
+    pushSentTurns.delete(key);
+    console.error(`[ntfy] turn completed notification failed: ${err.message || String(err)}`);
+  });
+  return true;
+}
+
+function maybeSendFinalAgentMessageNtfy(method, params) {
+  if (!isFinalAgentMessageCompletion(method, params)) return false;
+  const turnId = pushTurnId(params);
+  if (!turnId || isOldPushTurnEvent(params, ["completedAtMs", "completedAt", "updatedAt"])) return false;
+  const meta = pushTurnMeta(params, ntfyObservedTurns.get(turnId) || pushObservedTurns.get(turnId) || null);
+  meta.completedAt = turnTimestampMs(params, "completedAtMs") || meta.completedAt || Date.now();
+  if (!meta.threadId) return false;
+  if (meta.agentNickname || meta.agentRole) {
+    logWebPushDecision("item/completed", { track: false, reason: "subagent-thread-metadata" }, meta);
+    return false;
+  }
+  prunePushSentTurns();
+  const completedAt = meta.completedAt || Date.now();
+  const threadTitle = meta.threadTitle || pushThreadTitle(params, meta.threadId);
+  return sendNtfyTurnCompletedOnce(meta, { turnId, threadTitle, completedAt, params });
+}
+
 function maybeSendTurnCompletedPush(method, params) {
+  if (maybeSendFinalAgentMessageNtfy(method, params)) return;
   if (method === "turn/started") {
     const id = pushTurnId(params);
     if (isOldPushTurnEvent(params, ["startedAt", "createdAt"])) return;
+    rememberNtfyObservedTurn(params);
     prunePushObservedTurns();
     if (id) {
       const meta = pushTurnMeta(params);
@@ -2900,7 +3261,14 @@ function maybeSendTurnCompletedPush(method, params) {
     }
     return;
   }
+  if (method === "item/completed") {
+    if (!isOldPushTurnEvent(params, ["completedAtMs", "completedAt", "updatedAt"])) {
+      rememberNtfyObservedTurn(params);
+    }
+    return;
+  }
   if (method !== "turn/completed") return;
+  maybeSendNtfyTurnCompletedEvent(params);
   const turnId = pushTurnId(params);
   if (!turnId || !pushObservedTurns.has(turnId)) return;
   if (isOldPushTurnEvent(params, ["completedAt", "updatedAt"])) return;
@@ -2936,9 +3304,7 @@ function maybeSendTurnCompletedPush(method, params) {
   sendWebPushToAll(payload).catch((err) => {
     console.error(`[web push] turn completed notification failed: ${err.message || String(err)}`);
   });
-  sendNtfyTurnCompleted(meta, { turnId, threadTitle, completedAt }).catch((err) => {
-    console.error(`[ntfy] turn completed notification failed: ${err.message || String(err)}`);
-  });
+  sendNtfyTurnCompletedOnce(meta, { turnId, threadTitle, completedAt, params });
 }
 
 function multipartBoundary(contentType) {
@@ -3265,6 +3631,97 @@ async function serveConnectPage(req, res) {
 </html>`;
   res.writeHead(200, {
     "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  res.end(body);
+}
+
+function serveOpenPage(req, res) {
+  const requestUrl = getUrl(req);
+  const threadId = String(requestUrl.searchParams.get("thread") || requestUrl.searchParams.get("threadId") || "").trim();
+  const targetPath = threadId ? `/?thread=${encodeURIComponent(threadId)}` : "/";
+  const body = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Open Codex Mobile Web</title>
+  <style>
+    :root { color-scheme: light dark; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #f6f4ef; color: #151719; }
+    main { width: min(420px, 100%); display: grid; gap: 12px; text-align: center; }
+    h1 { margin: 0; font-size: 22px; line-height: 1.2; }
+    p { margin: 0; color: #555b60; line-height: 1.55; overflow-wrap: anywhere; }
+    a, button { min-height: 42px; display: inline-flex; align-items: center; justify-content: center; padding: 0 16px; border-radius: 7px; border: 0; background: #151719; color: #fff; text-decoration: none; font-weight: 700; cursor: pointer; }
+    .secondary { background: transparent; color: inherit; border: 1px solid #d8d5cc; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #111315; color: #f5f2ea; }
+      p { color: #b9b4aa; }
+      .secondary { border-color: #34383b; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Opening Codex Mobile Web</h1>
+    <p id="status">Trying to switch an already open Mobile Web tab.</p>
+    <a id="fallback" href="${escapeHtml(targetPath)}">Open Codex Mobile Web</a>
+    <button class="secondary" type="button" onclick="window.close()">Close</button>
+  </main>
+  <script>
+    (function () {
+      const targetPath = ${JSON.stringify(targetPath)};
+      const threadId = ${JSON.stringify(threadId)};
+      const targetUrl = targetPath + (window.location.hash || "");
+      const requestId = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+      const fallback = document.getElementById("fallback");
+      if (fallback) fallback.href = targetUrl;
+      let acknowledged = false;
+      let channel = null;
+      const message = {
+        type: "codex-mobile-open",
+        id: requestId,
+        url: targetUrl,
+        threadId,
+        at: Date.now()
+      };
+      function closeBridge() {
+        try { window.close(); } catch (_) {}
+        const status = document.getElementById("status");
+        if (status) status.textContent = "Switched to the open Mobile Web tab.";
+      }
+      function send() {
+        try {
+          if ("BroadcastChannel" in window) {
+            channel = new BroadcastChannel("codex-mobile-web-open");
+            channel.addEventListener("message", function (event) {
+              const data = event && event.data ? event.data : {};
+              if (data.type !== "codex-mobile-open-ack" || data.id !== requestId) return;
+              acknowledged = true;
+              closeBridge();
+            });
+            channel.postMessage(message);
+            setTimeout(() => { try { if (channel) channel.close(); } catch (_) {} }, 1600);
+          }
+        } catch (_) {}
+        try {
+          localStorage.setItem("codexMobileOpenTarget", JSON.stringify(message));
+        } catch (_) {}
+      }
+      send();
+      setTimeout(() => {
+        if (acknowledged) return;
+        const status = document.getElementById("status");
+        if (status) status.textContent = "No open Mobile Web tab responded. Opening here.";
+        window.location.replace(targetUrl);
+      }, 900);
+    }());
+  </script>
+</body>
+</html>`;
+  res.writeHead(200, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
     "Cache-Control": "no-store",
   });
   res.end(body);
@@ -6016,6 +6473,10 @@ const server = http.createServer(async (req, res) => {
       await serveConnectPage(req, res);
       return;
     }
+    if (url.pathname === "/open") {
+      serveOpenPage(req, res);
+      return;
+    }
     if (url.pathname.startsWith("/api/")) {
       await handleApi(req, res);
       return;
@@ -6059,6 +6520,17 @@ function shutdown() {
   process.exit(0);
 }
 
+function warmSharedAppServerConnection() {
+  if (!REQUIRE_SHARED_APP_SERVER) return;
+  const timer = setTimeout(() => {
+    codex.ensure().catch((err) => {
+      codex.lastError = err.message || String(err);
+      console.error(`[codex app-server] startup connection failed: ${codex.lastError}`);
+    });
+  }, 500);
+  if (timer && typeof timer.unref === "function") timer.unref();
+}
+
 function startServer() {
   server.listen(PORT, HOST, () => {
     console.log(`Codex Mobile Web listening on http://${HOST}:${PORT}`);
@@ -6068,6 +6540,7 @@ function startServer() {
       console.log(`Codex app-server will be managed on 127.0.0.1 when first used.`);
     }
     console.log(DISABLE_AUTH ? "Authentication disabled by CODEX_MOBILE_DISABLE_AUTH." : `Authentication enabled; key source is env CODEX_MOBILE_KEY or ${AUTH_KEY_FILE}.`);
+    warmSharedAppServerConnection();
     scheduleStartupAppUpdateCheck();
   });
 }
@@ -6078,6 +6551,30 @@ if (require.main === module) {
 
 module.exports = {
   approvalResponsePayload,
+  isSyntheticRolloutUserText,
+  mobileConnectLoginUrl,
+  notificationOpenPathForThread,
+  notificationSpecificConversationTitle,
+  ntfyHeaders,
+  ntfyPublishUrl,
+  ntfyTurnCompletedMessage,
   publicServerRequest,
+  runtimePaths: {
+    authKeyFile: AUTH_KEY_FILE,
+    logFile: MOBILE_WEB_LOG_FILE,
+    muxEndpointFile: MUX_ENDPOINT_FILE,
+    notifyConfigFile: NOTIFY_CONFIG_FILE,
+    pushSubscriptionsFile: PUSH_SUBSCRIPTIONS_FILE,
+    pushVapidFile: PUSH_VAPID_FILE,
+    runtimeRoot: RUNTIME_ROOT,
+    uploadRoot: UPLOAD_ROOT,
+  },
+  serveOpenPage,
+  serverRequestNotificationBody,
+  serverRequestNotificationOpenLine,
+  serverRequestNotificationOpenUrl,
+  serverRequestNotificationTitle,
+  serverRequestThreadId,
   serverRequestResponsePayload,
+  titleFromRollout,
 };

@@ -585,6 +585,21 @@ iOS/PWA 的横滑手势使用 Touch Events 路径处理；如果系统在横滑�
 
 This section summarizes the current integration behavior for someone cloning or taking over the repository.
 
+### 2026-05-19 `codex_min` 最小合并更新日志
+
+本次更新按“尽量不改 main 既有行为，只保留 codex 分支必要功能”的原则整理，主要面向本地 Mobile Web 运行态、手机登录、通知和分支切换。
+
+- 运行态目录统一到仓库内 `.runtime`：access key、uploads、logs、Web Push 状态、ntfy 配置和 mux endpoint 等默认都落在本项目目录下；`.runtime/` 加入 `.gitignore`，避免把本机状态提交到仓库。
+- 新增 `/connect` 扫码登录页：电脑本机打开后生成带 `#key=` fragment 的二维码，手机扫码即可写入访问 key；对外访问地址可通过 `CODEX_MOBILE_PUBLIC_BASE_URL` 手动固定。
+- ntfy 通知作为 Web Push 的增量通道保留：不替换原有 Web Push。完成通知使用会话标题、回复摘要和 `Open Mobile Web` 链接；提权/审批通知只显示 reason 和打开链接，不暴露具体命令、工作目录或文件列表。
+- `/open?thread=...` 改为桥接页：优先通过已打开的 Mobile Web 标签页切换目标会话，失败时再在当前页打开，减少手机从通知进入时落到错误页面或重复页面的情况。
+- Composer 增加 Git 分支控件：可查看当前工作区分支并执行受限的本地分支切换，仍遵循可见工作区和工作树安全检查。
+- 启动/重启脚本只保留最小增强：沿用 `.runtime` 下的本地 runtime 产物，并在配置了本地 ntfy 时做启动探测；手动 Restart 仍只重启 Mobile Web shared chain，不重启 WSL、Codex Desktop 或无关服务。
+- 新增仓库级 `AGENTS.md`：要求以后改运行行为必须补/改单元测试，新增功能必须补功能级测试，测试结果经用户确认后再提交。
+- 测试覆盖增加：新增 `test/ntfy-notification-format.test.js`，并扩展现有移动端、通知和启动脚本测试，覆盖 `.runtime` 默认路径、扫码登录 fragment、ntfy 标题编码、审批通知脱敏、完成通知格式、`/open` 桥接页和 ntfy 手机订阅文档。
+
+本次刻意不纳入：本地 HTTPS 旧方案、共享 mux 大改、WebSocket 代理诊断脚本，以及相对 main 的删除/替换型改动。
+
 ### Shared Desktop/Mobile Stream
 
 - Windows Desktop live sync is implemented through `codex-app-server-mux.js` and `start-codex-desktop-shared.ps1`.
@@ -1016,6 +1031,36 @@ Or split the endpoint:
   "ntfyTopic": "your-private-topic"
 }
 ```
+
+Subscribe from the phone:
+
+1. Install the ntfy app on the phone and allow notification permission.
+2. Subscribe to the same topic used by Mobile Web.
+3. If Mobile Web publishes to a local ntfy server, do not use `127.0.0.1` on the phone. Use the computer LAN address and the same topic name.
+
+For example, this computer-side config publishes locally:
+
+```json
+{
+  "type": "ntfy",
+  "ntfyUrl": "http://127.0.0.1:2586/<topic>"
+}
+```
+
+The phone should subscribe to:
+
+```text
+Server: http://<computer-lan-ip>:2586
+Topic: <topic>
+```
+
+or open this topic URL from the phone:
+
+```text
+http://<computer-lan-ip>:2586/<topic>
+```
+
+When using `https://ntfy.sh/your-private-topic`, subscribe to server `https://ntfy.sh` with topic `your-private-topic`.
 
 Mobile Web sends ntfy notifications when a tracked main-thread turn completes and when Codex needs an actionable approval or input response, including command, file-change, and permission approval requests. Approval notification bodies show only the request reason and an open link, not the concrete command. Set `CODEX_MOBILE_PUBLIC_BASE_URL` if ntfy notification clicks should open the phone-facing Mobile Web URL.
 

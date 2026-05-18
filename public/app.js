@@ -2856,6 +2856,48 @@ function handleLaunchTargetUrl(targetUrl) {
   scheduleMobileResume("launch-target", 120);
 }
 
+function handleOpenBridgePayload(payload, source = "open-bridge", replyChannel = null) {
+  const data = payload && typeof payload === "object" ? payload : {};
+  if (data.type && data.type !== "codex-mobile-open") return;
+  const threadId = String(data.threadId || threadIdFromUrlValue(data.url) || "").trim();
+  if (data.id && replyChannel && typeof replyChannel.postMessage === "function") {
+    try {
+      replyChannel.postMessage({
+        type: "codex-mobile-open-ack",
+        id: String(data.id),
+        at: Date.now(),
+      });
+    } catch (_) {}
+  }
+  postClientEvent(source, {
+    hasThread: Boolean(threadId),
+  });
+  if (threadId) {
+    openExternalThreadSelection(threadId).catch(showError);
+    return;
+  }
+  scheduleMobileResume(source, 120);
+}
+
+function installOpenBridgeHandler() {
+  try {
+    if ("BroadcastChannel" in window) {
+      const channel = new BroadcastChannel("codex-mobile-web-open");
+      channel.addEventListener("message", (event) => {
+        handleOpenBridgePayload(event.data, "open-broadcast", channel);
+      });
+    }
+  } catch (err) {
+    postClientEvent("open_bridge_broadcast_failed", { message: err.message || String(err) });
+  }
+  window.addEventListener("storage", (event) => {
+    if (event.key !== "codexMobileOpenTarget" || !event.newValue) return;
+    try {
+      handleOpenBridgePayload(JSON.parse(event.newValue), "open-storage");
+    } catch (_) {}
+  });
+}
+
 function installLaunchQueueHandler() {
   const launchQueue = window.launchQueue;
   if (!launchQueue || typeof launchQueue.setConsumer !== "function") return;
@@ -7349,6 +7391,7 @@ function wireUi() {
   updateViewportVars();
   applyFontSizePreference();
   renderFontSizeControl();
+  installOpenBridgeHandler();
   installLaunchQueueHandler();
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("message", handleServiceWorkerMessage);
