@@ -79,4 +79,10 @@ test("ntfy notifications are additive to web push and include approvals", () => 
   assert.match(serverJs, /sendNtfyTurnCompleted\(meta/);
   assert.match(serverJs, /maybeSendServerRequestNotification\(request\)/);
   assert.match(serverJs, /ACTIONABLE_APPROVAL_METHODS\.has\(request\.method\)/);
+  assert.match(serverJs, /Reason: \$\{compact\.reason \|\| "Approval required"\}/);
+  assert.match(serverJs, /Open: \$\{openUrl\}/);
+  assert.doesNotMatch(serverJs, /Command: \$\{compact\.command\}/);
+  assert.doesNotMatch(serverJs, /CWD: \$\{compact\.cwd\}/);
+  assert.doesNotMatch(serverJs, /Files: \$\{compact\.fileNames/);
+  assert.doesNotMatch(serverJs, /Permissions: \$\{compactOneLine/);
 });

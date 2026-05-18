@@ -2667,14 +2667,20 @@ function serverRequestNotificationTitle(request) {
   return "Codex attention needed";
 }
 
+function serverRequestNotificationOpenLine(pathname = "/") {
+  const openUrl = externalNotificationUrl(pathname);
+  return openUrl ? `Open: ${openUrl}` : "Open: set CODEX_MOBILE_PUBLIC_BASE_URL to enable notification links";
+}
+
 function serverRequestNotificationBody(request) {
   const compact = compactApprovalParams((request && request.method) || "", (request && request.params) || {});
+  if (request && ACTIONABLE_APPROVAL_METHODS.has(request.method)) {
+    return truncateMiddle([
+      `Reason: ${compact.reason || "Approval required"}`,
+      serverRequestNotificationOpenLine("/"),
+    ].join("\n"), 900, "ntfy notification");
+  }
   const lines = [];
-  if (compact.command) lines.push(`Command: ${compact.command}`);
-  if (compact.cwd) lines.push(`CWD: ${compact.cwd}`);
-  if (Array.isArray(compact.fileNames) && compact.fileNames.length) lines.push(`Files: ${compact.fileNames.join(", ")}`);
-  if (compact.grantRoot) lines.push(`Grant root: ${compact.grantRoot}`);
-  if (compact.permissions) lines.push(`Permissions: ${compactOneLine(JSON.stringify(compact.permissions), 500)}`);
   if (compact.reason) lines.push(`Reason: ${compact.reason}`);
   if (compact.title) lines.push(`Title: ${compact.title}`);
   if (compact.message) lines.push(`Message: ${compact.message}`);

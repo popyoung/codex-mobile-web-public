@@ -1017,7 +1017,7 @@ Or split the endpoint:
 }
 ```
 
-Mobile Web sends ntfy notifications when a tracked main-thread turn completes and when Codex needs an actionable approval or input response, including command, file-change, and permission approval requests. Set `CODEX_MOBILE_PUBLIC_BASE_URL` if ntfy notification clicks should open the phone-facing Mobile Web URL.
+Mobile Web sends ntfy notifications when a tracked main-thread turn completes and when Codex needs an actionable approval or input response, including command, file-change, and permission approval requests. Approval notification bodies show only the request reason and an open link, not the concrete command. Set `CODEX_MOBILE_PUBLIC_BASE_URL` if ntfy notification clicks should open the phone-facing Mobile Web URL.
 
 ## Useful Environment Variables
 
