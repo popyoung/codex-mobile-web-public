@@ -4,6 +4,7 @@ param(
   [string]$UserProfilePath = $env:USERPROFILE,
   [int]$Port = 8787,
   [int]$MaxWaitSeconds = 45,
+  [int]$CurrentNodePid = 0,
   [switch]$NoStart,
   [switch]$DryRun
 )
@@ -62,33 +63,79 @@ function Write-RestartLog {
   }
 }
 
+function New-ProcessTarget {
+  param(
+    [int]$ProcessId,
+    [string]$Name
+  )
+  if ($ProcessId -le 0 -or $ProcessId -eq $PID) {
+    return $null
+  }
+  try {
+    $process = Get-Process -Id $ProcessId -ErrorAction Stop
+    return [pscustomobject]@{
+      ProcessId = $process.Id
+      Name = if ([string]::IsNullOrWhiteSpace($Name)) { $process.ProcessName } else { $Name }
+    }
+  } catch {
+    return $null
+  }
+}
+
+function Get-FallbackTargetProcesses {
+  $targets = @()
+  $currentNode = New-ProcessTarget -ProcessId $CurrentNodePid -Name "node.exe"
+  if ($currentNode) {
+    $targets += $currentNode
+  }
+
+  if (Test-Path -LiteralPath $EndpointFile) {
+    try {
+      $endpoint = Get-Content -LiteralPath $EndpointFile -Raw | ConvertFrom-Json
+      $muxTarget = New-ProcessTarget -ProcessId ([int]$endpoint.pid) -Name "app-server-mux"
+      if ($muxTarget -and -not ($targets | Where-Object { $_.ProcessId -eq $muxTarget.ProcessId })) {
+        $targets += $muxTarget
+      }
+    } catch {
+      Write-RestartLog "Failed to read mux endpoint for fallback process cleanup: $($_.Exception.Message)"
+    }
+  }
+
+  return @($targets | Sort-Object ProcessId)
+}
+
 function Get-TargetProcesses {
-  $processes = Get-CimInstance Win32_Process | Where-Object {
-    $name = $_.Name
-    $cmd = $_.CommandLine
-    if ($_.ProcessId -eq $PID -or [string]::IsNullOrWhiteSpace($cmd)) {
+  try {
+    $processes = Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
+      $name = $_.Name
+      $cmd = $_.CommandLine
+      if ($_.ProcessId -eq $PID -or [string]::IsNullOrWhiteSpace($cmd)) {
+        return $false
+      }
+
+      if ($name -ieq "wscript.exe" -and (Test-ContainsPath $cmd $HiddenLauncherPath)) {
+        return $true
+      }
+      if ($name -ieq "powershell.exe" -and (Test-ContainsPath $cmd $WindowlessLauncherPath)) {
+        return $true
+      }
+      if ($name -ieq "node.exe" -and (Test-ContainsPath $cmd $ServerPath)) {
+        return $true
+      }
+      if ($name -ieq "node.exe" -and (Test-ContainsPath $cmd $MuxScriptPath)) {
+        return $true
+      }
+      if ($name -ieq "codex-app-server-mux.exe" -and (Test-ContainsPath $cmd $MuxExePath)) {
+        return $true
+      }
+      if ($name -ieq "codex.exe" -and (Test-ContainsPath $cmd $RuntimeCodexExePath) -and ($cmd -match "(^|\s)app-server(\s|$)")) {
+        return $true
+      }
       return $false
     }
-
-    if ($name -ieq "wscript.exe" -and (Test-ContainsPath $cmd $HiddenLauncherPath)) {
-      return $true
-    }
-    if ($name -ieq "powershell.exe" -and (Test-ContainsPath $cmd $WindowlessLauncherPath)) {
-      return $true
-    }
-    if ($name -ieq "node.exe" -and (Test-ContainsPath $cmd $ServerPath)) {
-      return $true
-    }
-    if ($name -ieq "node.exe" -and (Test-ContainsPath $cmd $MuxScriptPath)) {
-      return $true
-    }
-    if ($name -ieq "codex-app-server-mux.exe" -and (Test-ContainsPath $cmd $MuxExePath)) {
-      return $true
-    }
-    if ($name -ieq "codex.exe" -and (Test-ContainsPath $cmd $RuntimeCodexExePath) -and ($cmd -match "(^|\s)app-server(\s|$)")) {
-      return $true
-    }
-    return $false
+  } catch {
+    Write-RestartLog "Process command-line enumeration failed: $($_.Exception.Message). Falling back to explicit process ids."
+    return Get-FallbackTargetProcesses
   }
 
   return @($processes | Sort-Object ProcessId)
@@ -169,6 +216,13 @@ function Start-MobileTask {
     return
   }
 
+  try {
+    Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop | Out-Null
+  } catch {
+    Write-RestartLog "Scheduled task '$TaskName' was not found; relying on the existing launcher or manual start."
+    return
+  }
+
   Write-RestartLog "Starting scheduled task '$TaskName'."
   Start-ScheduledTask -TaskName $TaskName
 }
@@ -226,7 +280,7 @@ function Wait-Ready {
   throw "Timed out waiting for Codex Mobile Web shared chain to become ready."
 }
 
-Write-RestartLog "Starting shared-chain restart. workspace='$WorkspacePath' task='$TaskName' dryRun=$DryRun noStart=$NoStart"
+Write-RestartLog "Starting shared-chain restart. workspace='$WorkspacePath' task='$TaskName' currentNodePid=$CurrentNodePid dryRun=$DryRun noStart=$NoStart"
 Stop-MobileTask
 Stop-TargetProcesses
 Remove-EndpointFile

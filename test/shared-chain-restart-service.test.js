@@ -19,6 +19,7 @@ test("restart command targets the existing shared-chain restart script", () => {
     userProfilePath: "C:\\Users\\xuxin",
     port: 8787,
     maxWaitSeconds: 45,
+    currentNodePid: 2468,
   });
 
   assert.match(command, /Start-Sleep -Milliseconds 1200/);
@@ -27,6 +28,7 @@ test("restart command targets the existing shared-chain restart script", () => {
   assert.match(command, /-WorkspacePath 'C:\\repo'/);
   assert.match(command, /-UserProfilePath 'C:\\Users\\xuxin'/);
   assert.match(command, /-Port 8787/);
+  assert.match(command, /-CurrentNodePid 2468/);
 });
 
 test("restart service spawns a detached hidden PowerShell process", () => {
@@ -74,6 +76,7 @@ test("restart service spawns a detached hidden PowerShell process", () => {
   const decoded = Buffer.from(encoded, "base64").toString("utf16le");
   assert.match(decoded, /restart-codex-mobile-shared-chain\.ps1/);
   assert.match(decoded, /-TaskName 'Codex Mobile Web'/);
+  assert.match(decoded, /-CurrentNodePid \d+/);
 });
 
 test("PowerShell single-quote escaping doubles embedded quotes", () => {

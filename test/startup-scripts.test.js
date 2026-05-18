@@ -23,3 +23,12 @@ test("shared-chain restart targets the runtime mux executable", () => {
   assert.match(restartPs1, /Join-Path \$RuntimeRoot "codex-app-server-mux\.exe"/);
   assert.doesNotMatch(restartPs1, /Join-Path \$WorkspacePath "codex-app-server-mux\.exe"/);
 });
+
+test("shared-chain restart can fall back when process command-line enumeration is blocked", () => {
+  assert.match(restartPs1, /\[int\]\$CurrentNodePid = 0/);
+  assert.match(restartPs1, /function Get-FallbackTargetProcesses/);
+  assert.match(restartPs1, /Get-CimInstance Win32_Process -ErrorAction Stop/);
+  assert.match(restartPs1, /Falling back to explicit process ids/);
+  assert.match(restartPs1, /New-ProcessTarget -ProcessId \$CurrentNodePid/);
+  assert.match(restartPs1, /Scheduled task '\$TaskName' was not found; relying on the existing launcher or manual start/);
+});

@@ -33,6 +33,7 @@ function buildRestartPowerShellCommand(options = {}) {
     `-UserProfilePath ${psQuote(options.userProfilePath)}`,
     `-Port ${Math.max(1, Number(options.port || 8787))}`,
     `-MaxWaitSeconds ${Math.max(1, Number(options.maxWaitSeconds || 45))}`,
+    `-CurrentNodePid ${Math.max(0, Number(options.currentNodePid || 0))}`,
   ].join(" "));
   return parts.join("; ");
 }
@@ -75,6 +76,7 @@ function createSharedChainRestartService(deps = {}) {
       userProfilePath,
       port,
       maxWaitSeconds,
+      currentNodePid: process.pid,
     });
     const child = spawnFn(powerShellPath, [
       "-NoProfile",
