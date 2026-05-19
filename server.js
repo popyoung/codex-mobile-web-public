@@ -2694,10 +2694,8 @@ function ntfyHeaders(config, message = {}) {
   };
   const priority = compactOneLine(message.priority || config.priority || "", 24);
   const tags = compactOneLine(message.tags || config.tags || "", 80);
-  const click = normalizeNtfyUrl(message.click || "");
   if (priority) headers.Priority = priority;
   if (tags) headers.Tags = tags;
-  if (click) headers.Click = click;
   if (config.authorization) headers.Authorization = config.authorization;
   else if (config.token) headers.Authorization = `Bearer ${config.token}`;
   return headers;
@@ -2787,13 +2785,11 @@ function serverRequestNotificationBody(request) {
 function maybeSendServerRequestNotification(request) {
   if (!request || !ACTIONABLE_SERVER_REQUEST_METHODS.has(request.method)) return;
   (async () => {
-    const openUrl = serverRequestNotificationOpenUrl(request);
     await sendNtfyNotification({
       title: await serverRequestNotificationTitle(request),
       body: serverRequestNotificationBody(request),
       priority: "high",
       tags: "warning",
-      click: openUrl || externalNotificationUrl("/open"),
     });
   })().catch((err) => {
     console.error(`[ntfy] server request notification failed: ${err.message || String(err)}`);
@@ -2979,7 +2975,6 @@ async function ntfyTurnCompletedMessage(meta, details = {}) {
     title: threadTitle,
     body: lines.join("\n"),
     tags: "white_check_mark",
-    click: openUrl || externalNotificationUrl(notificationUrlForThread(threadId)),
   };
 }
 
@@ -5864,7 +5859,6 @@ async function handleApi(req, res) {
       title: "Codex Mobile Web",
       body: `Test ntfy notification - ${pushTimestamp(Date.now())}`,
       tags: "test_tube",
-      click: externalNotificationUrl("/"),
     });
     sendJson(res, 200, Object.assign({ ok: Boolean(result.sent) }, result));
     return;

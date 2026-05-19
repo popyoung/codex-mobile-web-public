@@ -80,7 +80,7 @@ test("connect login URL puts the access key in the fragment", () => {
   );
 });
 
-test("ntfy title is encoded in the publish URL, not a raw header", () => {
+test("ntfy title is encoded in the publish URL without a click action", () => {
   const title = "整理codex分支和main分支的区别";
   const publishUrl = ntfyPublishUrl({
     url: "http://127.0.0.1:2586/codex-topic?existing=1",
@@ -107,7 +107,7 @@ test("ntfy title is encoded in the publish URL, not a raw header", () => {
   assert.equal(headers.Title, undefined);
   assert.equal(headers.Priority, "high");
   assert.equal(headers.Tags, "warning");
-  assert.equal(headers.Click, "http://192.168.1.100:8787/open?thread=thread-main");
+  assert.equal(headers.Click, undefined);
   assert.equal(headers.Authorization, "Bearer secret");
 });
 
@@ -161,8 +161,10 @@ test("turn completion ntfy message uses conversation title, reply preview, and o
 
   assert.equal(message.title, "真实会话标题");
   assert.match(message.body, /^处理完成，可以查看结果。\nOpen Mobile Web: http:\/\//);
-  assert.equal(new URL(message.click).pathname, "/open");
-  assert.equal(new URL(message.click).searchParams.get("thread"), "thread-main");
+  const openUrl = message.body.split("Open Mobile Web: ")[1];
+  assert.equal(new URL(openUrl).pathname, "/open");
+  assert.equal(new URL(openUrl).searchParams.get("thread"), "thread-main");
+  assert.equal(message.click, undefined);
   assert.doesNotMatch(message.body, /turn-main|Codex Mobile Web/);
 });
 

@@ -81,6 +81,8 @@ test("ntfy notifications are additive to web push and include approvals", () => 
   assert.match(serverJs, /function ntfyPublishUrl\(config, message = \{\}\)/);
   assert.match(serverJs, /url\.searchParams\.set\("title", title\)/);
   assert.doesNotMatch(serverJs, /headers\.Title = title/);
+  assert.doesNotMatch(serverJs, /headers\.Click = click/);
+  assert.doesNotMatch(serverJs, /click: openUrl/);
   assert.match(serverJs, /Open Mobile Web: \$\{openUrl\}/);
   assert.match(serverJs, /title: threadTitle/);
   assert.match(serverJs, /url\.pathname === "\/open"/);
