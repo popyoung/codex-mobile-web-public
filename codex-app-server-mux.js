@@ -41,6 +41,8 @@ const MOBILE_DROP_NOTIFICATION_METHODS = new Set([
   "item/reasoning/summaryTextDelta",
 ]);
 const MOBILE_OUTPUT_FIELD_PATTERN = /^(aggregatedOutput|output|stdout|stderr|diff|patch|logs?|rawOutput)$/i;
+const SYNTHETIC_USER_MESSAGE_DELAY_MS = Math.max(0, Number(process.env.CODEX_MUX_SYNTHETIC_USER_MESSAGE_DELAY_MS || "900"));
+const SYNTHETIC_USER_MESSAGE_MEMORY_MS = Math.max(1000, Number(process.env.CODEX_MUX_SYNTHETIC_USER_MESSAGE_MEMORY_MS || String(2 * 60 * 1000)));
 
 let nextClientId = 1;
 let child = null;
@@ -52,6 +54,8 @@ const pending = new Map();
 const serverRequests = new Map();
 const activeTurnsByThread = new Map();
 const pendingMobileTurnStarts = new Map();
+const pendingSyntheticUserMessages = new Map();
+const emittedSyntheticUserMessages = new Map();
 const replayBuffer = [];
 let nextSyntheticItemId = 1;
 let nextReplaySeq = 1;
@@ -319,6 +323,25 @@ function normalizeUserInputPart(part) {
   return part;
 }
 
+function comparableUserInputPart(part) {
+  if (!part || typeof part !== "object") return null;
+  if (part.type === "text" || part.type === "input_text") {
+    const text = String(part.text || "").replace(/\s+/g, " ").trim();
+    return text ? { type: "text", text } : null;
+  }
+  if ((part.type === "localImage" || part.type === "image") && part.path) {
+    return { type: "localImage", path: String(part.path) };
+  }
+  return normalizeUserInputPart(part);
+}
+
+function userMessageContentSignature(content) {
+  const parts = (Array.isArray(content) ? content : [])
+    .map(comparableUserInputPart)
+    .filter(Boolean);
+  return parts.length ? JSON.stringify(parts) : "";
+}
+
 function buildUserMessageNotification(params) {
   const threadId = params.threadId;
   const turnId = params.turnId || (threadId ? activeTurnsByThread.get(threadId) : "");
@@ -344,6 +367,82 @@ function buildUserMessageNotification(params) {
       },
     },
   };
+}
+
+function userMessageNotificationSignature(message) {
+  if (!message || message.method !== "item/completed") return null;
+  const params = message.params || {};
+  const item = params.item || {};
+  if (item.type !== "userMessage") return null;
+  const threadId = String(params.threadId || "");
+  const turnId = String(params.turnId || "");
+  const content = userMessageContentSignature(item.content);
+  if (!threadId || !turnId || !content) return null;
+  return {
+    key: `${threadId}\n${turnId}\n${content}`,
+    threadId,
+    turnId,
+  };
+}
+
+function pruneSyntheticUserMessageMemory(now = Date.now()) {
+  for (const [key, entry] of emittedSyntheticUserMessages) {
+    if (!entry || now - Number(entry.emittedAt || 0) > SYNTHETIC_USER_MESSAGE_MEMORY_MS) {
+      emittedSyntheticUserMessages.delete(key);
+    }
+  }
+}
+
+function emitSyntheticUserMessage(notification, source, signature) {
+  cacheReplayNotification(notification);
+  broadcastToClients(notification);
+  emittedSyntheticUserMessages.set(signature.key, { emittedAt: Date.now() });
+  pruneSyntheticUserMessageMemory();
+  log(`synthetic user message emitted thread=${signature.threadId} turn=${signature.turnId} source=${source}`);
+}
+
+function scheduleSyntheticUserMessage(notification, source) {
+  const signature = userMessageNotificationSignature(notification);
+  if (!signature) return false;
+  const existing = pendingSyntheticUserMessages.get(signature.key);
+  if (existing && existing.timer) clearTimeout(existing.timer);
+  const entry = {
+    notification,
+    source,
+    signature,
+    timer: null,
+  };
+  const delayMs = SYNTHETIC_USER_MESSAGE_DELAY_MS;
+  if (delayMs <= 0) {
+    emitSyntheticUserMessage(notification, source, signature);
+    return true;
+  }
+  entry.timer = setTimeout(() => {
+    pendingSyntheticUserMessages.delete(signature.key);
+    emitSyntheticUserMessage(notification, source, signature);
+  }, delayMs);
+  if (entry.timer && typeof entry.timer.unref === "function") entry.timer.unref();
+  pendingSyntheticUserMessages.set(signature.key, entry);
+  log(`synthetic user message scheduled thread=${signature.threadId} turn=${signature.turnId} source=${source}`);
+  return true;
+}
+
+function shouldSuppressRealUserMessage(message) {
+  const signature = userMessageNotificationSignature(message);
+  if (!signature) return false;
+  const pendingSynthetic = pendingSyntheticUserMessages.get(signature.key);
+  if (pendingSynthetic) {
+    if (pendingSynthetic.timer) clearTimeout(pendingSynthetic.timer);
+    pendingSyntheticUserMessages.delete(signature.key);
+    log(`cancelled synthetic user message after real item thread=${signature.threadId} turn=${signature.turnId}`);
+    return false;
+  }
+  pruneSyntheticUserMessageMemory();
+  if (emittedSyntheticUserMessages.has(signature.key)) {
+    log(`suppressed duplicate real user message after synthetic thread=${signature.threadId} turn=${signature.turnId}`);
+    return true;
+  }
+  return false;
 }
 
 function turnSummaryFromThread(thread) {
@@ -375,16 +474,12 @@ function logThreadRpcResponse(request, message) {
 function handleMuxMethod(client, message) {
   if (!message || message.method !== "mux/userMessage") return false;
   const notification = isTcpClient(client) ? buildUserMessageNotification(message.params || {}) : null;
-  if (notification) {
-    cacheReplayNotification(notification);
-    broadcastToClients(notification);
-    log(`synthetic active-turn user message thread=${notification.params.threadId} turn=${notification.params.turnId} source=${client.id}`);
-  }
+  const scheduled = notification ? scheduleSyntheticUserMessage(notification, client.id) : false;
   if (hasId(message)) {
     sendToClient(client, {
       jsonrpc: "2.0",
       id: message.id,
-      result: { ok: Boolean(notification) },
+      result: { ok: scheduled },
     });
   }
   return true;
@@ -428,9 +523,7 @@ function emitPendingMobileTurnStartUserMessage(message) {
     muxRequestId: selected.muxRequestId,
   });
   if (!notification) return;
-  cacheReplayNotification(notification);
-  broadcastToClients(notification);
-  log(`synthetic new-turn user message thread=${threadId} turn=${turnId} source=${selected.internalId}`);
+  scheduleSyntheticUserMessage(notification, selected.internalId);
 }
 
 function trackTurnNotification(message) {
@@ -576,6 +669,7 @@ function handleChildLine(line) {
     if (message.method === "serverRequest/resolved" && message.params && message.params.requestId != null) {
       serverRequests.delete(String(message.params.requestId));
     }
+    if (shouldSuppressRealUserMessage(message)) return;
     trackTurnNotification(message);
     cacheReplayNotification(message);
     broadcastToClients(message);

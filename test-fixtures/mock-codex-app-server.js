@@ -3,6 +3,8 @@
 
 let buffer = "";
 let emittedApproval = false;
+const emitRealUserMessage = /^(1|true|yes|on)$/i.test(process.env.MOCK_CODEX_EMIT_REAL_USER_MESSAGE || "");
+const realUserMessageDelayMs = Math.max(0, Number(process.env.MOCK_CODEX_REAL_USER_MESSAGE_DELAY_MS || "0"));
 
 function send(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -57,6 +59,7 @@ function handle(message) {
   if (message.method === "turn/start") {
     const threadId = message.params && message.params.threadId || "thread-1";
     const turnId = `turn-${Date.now()}`;
+    const input = Array.isArray(message.params && message.params.input) ? message.params.input : [];
     send({
       jsonrpc: "2.0",
       method: "turn/started",
@@ -76,6 +79,23 @@ function handle(message) {
         turnId,
       },
     });
+    if (emitRealUserMessage && input.length) {
+      setTimeout(() => {
+        send({
+          jsonrpc: "2.0",
+          method: "item/completed",
+          params: {
+            threadId,
+            turnId,
+            item: {
+              id: `real-user-${turnId}`,
+              type: "userMessage",
+              content: input,
+            },
+          },
+        });
+      }, realUserMessageDelayMs);
+    }
     return;
   }
 

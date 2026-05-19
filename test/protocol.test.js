@@ -70,6 +70,16 @@ function writeJsonLine(socket, message) {
   socket.write(`${JSON.stringify(message)}\n`);
 }
 
+function threadUserMessages(messages, threadId, turnId = "") {
+  return messages.filter((message) => message
+    && message.method === "item/completed"
+    && message.params
+    && message.params.threadId === threadId
+    && (!turnId || message.params.turnId === turnId)
+    && message.params.item
+    && message.params.item.type === "userMessage");
+}
+
 test("mux forwards server requests and returns client responses with the original id", async (t) => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "codex-mobile-protocol-"));
   const codexHome = path.join(tempRoot, "codex-home");
@@ -269,6 +279,150 @@ test("mux echoes mobile new-turn user messages to desktop clients", async (t) =>
 
   assert.match(echoed.params.item.id, /^mux-user-thread-mobile-/);
   assert.equal(echoed.params.item.content[0].text, "hello from phone");
+});
+
+test("mux cancels synthetic user messages when the real user message arrives first", async (t) => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "codex-mobile-protocol-"));
+  const codexHome = path.join(tempRoot, "codex-home");
+  const endpointFile = path.join(codexHome, "app-server-mux", "endpoint.json");
+  const logFile = path.join(codexHome, "app-server-mux", "mux.log");
+  const child = spawn(process.execPath, [muxPath], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      CODEX_HOME: codexHome,
+      CODEX_MUX_STANDALONE: "1",
+      CODEX_MUX_HOST: "127.0.0.1",
+      CODEX_MUX_PORT: "0",
+      CODEX_MUX_CODEX_EXE: process.execPath,
+      CODEX_MUX_CODEX_ARGS: mockCodexPath,
+      CODEX_MUX_LOG_FILE: logFile,
+      CODEX_MUX_ENDPOINT_FILE: endpointFile,
+      CODEX_MUX_SYNTHETIC_USER_MESSAGE_DELAY_MS: "150",
+      MOCK_CODEX_EMIT_REAL_USER_MESSAGE: "1",
+      MOCK_CODEX_REAL_USER_MESSAGE_DELAY_MS: "0",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(() => {
+    child.kill("SIGTERM");
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  const endpoint = await waitFor(() => readJsonFile(endpointFile));
+  const desktop = await connectJsonl(endpoint.port);
+  const mobile = await connectJsonl(endpoint.port);
+  t.after(() => desktop.destroy());
+  t.after(() => mobile.destroy());
+  const desktopMessages = collectJsonLines(desktop);
+  const mobileMessages = collectJsonLines(mobile);
+
+  writeJsonLine(desktop, {
+    jsonrpc: "2.0",
+    id: "desktop-init",
+    method: "initialize",
+    params: { clientInfo: { name: "Codex Desktop", title: "Codex Desktop" } },
+  });
+  writeJsonLine(mobile, {
+    jsonrpc: "2.0",
+    id: "mobile-init",
+    method: "initialize",
+    params: { clientInfo: { name: "codex-mobile-web", title: "Codex Mobile Web" } },
+  });
+
+  await waitFor(() => desktopMessages.find((message) => message.id === "desktop-init"));
+  await waitFor(() => mobileMessages.find((message) => message.id === "mobile-init"));
+
+  writeJsonLine(mobile, {
+    jsonrpc: "2.0",
+    id: "mobile-turn-1",
+    method: "turn/start",
+    params: {
+      threadId: "thread-real-first",
+      input: [{ type: "text", text: "real first", text_elements: [] }],
+    },
+  });
+
+  const started = await waitFor(() => desktopMessages.find((message) => message.method === "turn/started" && message.params.threadId === "thread-real-first"));
+  const real = await waitFor(() => threadUserMessages(desktopMessages, "thread-real-first", started.params.turn.id)[0]);
+  assert.match(real.params.item.id, /^real-user-/);
+  await delay(250);
+
+  const userMessages = threadUserMessages(desktopMessages, "thread-real-first", started.params.turn.id);
+  assert.equal(userMessages.length, 1);
+  assert.match(fs.readFileSync(logFile, "utf8"), /cancelled synthetic user message after real item/);
+});
+
+test("mux suppresses the real user message when a synthetic user message was already shown", async (t) => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "codex-mobile-protocol-"));
+  const codexHome = path.join(tempRoot, "codex-home");
+  const endpointFile = path.join(codexHome, "app-server-mux", "endpoint.json");
+  const logFile = path.join(codexHome, "app-server-mux", "mux.log");
+  const child = spawn(process.execPath, [muxPath], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      CODEX_HOME: codexHome,
+      CODEX_MUX_STANDALONE: "1",
+      CODEX_MUX_HOST: "127.0.0.1",
+      CODEX_MUX_PORT: "0",
+      CODEX_MUX_CODEX_EXE: process.execPath,
+      CODEX_MUX_CODEX_ARGS: mockCodexPath,
+      CODEX_MUX_LOG_FILE: logFile,
+      CODEX_MUX_ENDPOINT_FILE: endpointFile,
+      CODEX_MUX_SYNTHETIC_USER_MESSAGE_DELAY_MS: "20",
+      MOCK_CODEX_EMIT_REAL_USER_MESSAGE: "1",
+      MOCK_CODEX_REAL_USER_MESSAGE_DELAY_MS: "160",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(() => {
+    child.kill("SIGTERM");
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  const endpoint = await waitFor(() => readJsonFile(endpointFile));
+  const desktop = await connectJsonl(endpoint.port);
+  const mobile = await connectJsonl(endpoint.port);
+  t.after(() => desktop.destroy());
+  t.after(() => mobile.destroy());
+  const desktopMessages = collectJsonLines(desktop);
+  const mobileMessages = collectJsonLines(mobile);
+
+  writeJsonLine(desktop, {
+    jsonrpc: "2.0",
+    id: "desktop-init",
+    method: "initialize",
+    params: { clientInfo: { name: "Codex Desktop", title: "Codex Desktop" } },
+  });
+  writeJsonLine(mobile, {
+    jsonrpc: "2.0",
+    id: "mobile-init",
+    method: "initialize",
+    params: { clientInfo: { name: "codex-mobile-web", title: "Codex Mobile Web" } },
+  });
+
+  await waitFor(() => desktopMessages.find((message) => message.id === "desktop-init"));
+  await waitFor(() => mobileMessages.find((message) => message.id === "mobile-init"));
+
+  writeJsonLine(mobile, {
+    jsonrpc: "2.0",
+    id: "mobile-turn-1",
+    method: "turn/start",
+    params: {
+      threadId: "thread-synthetic-first",
+      input: [{ type: "text", text: "synthetic first", text_elements: [] }],
+    },
+  });
+
+  const started = await waitFor(() => desktopMessages.find((message) => message.method === "turn/started" && message.params.threadId === "thread-synthetic-first"));
+  const synthetic = await waitFor(() => threadUserMessages(desktopMessages, "thread-synthetic-first", started.params.turn.id)[0]);
+  assert.match(synthetic.params.item.id, /^mux-user-/);
+  await delay(260);
+
+  const userMessages = threadUserMessages(desktopMessages, "thread-synthetic-first", started.params.turn.id);
+  assert.equal(userMessages.length, 1);
+  assert.match(fs.readFileSync(logFile, "utf8"), /suppressed duplicate real user message after synthetic/);
 });
 
 test("mux replays missed turn notifications to desktop clients after reconnect", async (t) => {
