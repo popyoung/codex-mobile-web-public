@@ -2872,27 +2872,6 @@ function userTextFromRolloutEntry(entry) {
   return "";
 }
 
-function isSyntheticRolloutUserText(value) {
-  const text = String(value || "").trim();
-  return /^<environment_context>/i.test(text)
-    || /^<developer_context>/i.test(text)
-    || /^<system_context>/i.test(text);
-}
-
-function titleFromRollout(file) {
-  if (!file || typeof file !== "string" || !fs.existsSync(file)) return "";
-  try {
-    const lines = fs.readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean);
-    for (const line of lines) {
-      const text = userTextFromRolloutEntry(parseJsonLine(line));
-      if (isSyntheticRolloutUserText(text)) continue;
-      const title = notificationPreviewText(text, 120);
-      if (title) return title;
-    }
-  } catch (_) {}
-  return "";
-}
-
 function latestAssistantTextFromRollout(file) {
   if (!file || typeof file !== "string" || !fs.existsSync(file)) return "";
   try {
@@ -3022,8 +3001,7 @@ function pushThreadSummaryTitle(threadId) {
   const id = String(threadId || "");
   if (!id) return "";
   const summary = readStateDbThread(id) || readStartedThread(id);
-  return compactOneLine(summary && (summary.name || summary.preview))
-    || titleFromRollout(rolloutPathForThreadId(id));
+  return compactOneLine(summary && (summary.name || summary.preview));
 }
 
 function pushThreadTitleFromParams(params) {
@@ -6545,7 +6523,6 @@ if (require.main === module) {
 
 module.exports = {
   approvalResponsePayload,
-  isSyntheticRolloutUserText,
   mobileConnectLoginUrl,
   notificationOpenPathForThread,
   notificationSpecificConversationTitle,
@@ -6570,5 +6547,4 @@ module.exports = {
   serverRequestNotificationTitle,
   serverRequestThreadId,
   serverRequestResponsePayload,
-  titleFromRollout,
 };

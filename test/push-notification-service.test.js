@@ -2,6 +2,7 @@
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
@@ -111,11 +112,10 @@ test("server wires web push filtering to thread spawn edges", () => {
   assert.match(serverJs, /sendNtfyTurnCompletedOnce\(meta, \{ turnId, threadTitle, completedAt, params \}\)/);
   assert.match(serverJs, /function latestAssistantReplyPreview\(params, meta = \{\}\)/);
   assert.match(serverJs, /function rolloutPathForThreadId\(threadId\)/);
-  assert.match(serverJs, /function titleFromRollout\(file\)/);
-  assert.match(serverJs, /function isSyntheticRolloutUserText\(value\)/);
-  assert.match(serverJs, /\^<environment_context>/);
-  assert.match(serverJs, /if \(isSyntheticRolloutUserText\(text\)\) continue;/);
-  assert.match(serverJs, /titleFromRollout\(rolloutPathForThreadId\(id\)\)/);
+  assert.match(serverJs, /function latestAssistantTextFromRollout\(file\)/);
+  assert.doesNotMatch(serverJs, /function titleFromRollout\(file\)/);
+  assert.doesNotMatch(serverJs, /function isSyntheticRolloutUserText\(value\)/);
+  assert.doesNotMatch(serverJs, /titleFromRollout\(rolloutPathForThreadId\(id\)\)/);
   assert.match(serverJs, /const ntfyObservedTurns = new Map\(\)/);
   assert.match(serverJs, /function rememberNtfyObservedTurn\(params\)/);
   assert.match(serverJs, /maybeSendNtfyTurnCompletedEvent\(params\)/);
@@ -136,4 +136,21 @@ test("sqlite command discovery covers WinGet platform-tools installs", () => {
   });
 
   assert.ok(candidates.some((candidate) => /WinGet.+Google\.PlatformTools_.+platform-tools.+sqlite3\.exe/i.test(candidate)));
+});
+
+test("sqlite command discovery reads portable project local config", (t) => {
+  const runtimeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "codex-mobile-runtime-"));
+  const configPath = path.join(runtimeRoot, "local-config.json");
+  fs.writeFileSync(configPath, JSON.stringify({
+    sqlite3Exe: path.join("sqlite", "sqlite3.exe"),
+  }), "utf8");
+  t.after(() => fs.rmSync(runtimeRoot, { recursive: true, force: true }));
+
+  const candidates = sqliteCandidates({
+    env: {},
+    userHome: "",
+    localConfigPath: configPath,
+  });
+
+  assert.equal(candidates[0], path.join(runtimeRoot, "sqlite", "sqlite3.exe"));
 });

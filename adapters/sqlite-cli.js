@@ -5,6 +5,10 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 let cachedSqliteCommand = "";
+const DEFAULT_LOCAL_CONFIG_FILE = path.join(
+  process.env.CODEX_MOBILE_RUNTIME_DIR || path.resolve(__dirname, "..", ".runtime"),
+  "local-config.json",
+);
 
 function isPathLike(value) {
   return /[\\/]/.test(String(value || "")) || path.isAbsolute(String(value || ""));
@@ -16,12 +20,34 @@ function addCandidate(out, value) {
   if (!out.includes(text)) out.push(text);
 }
 
+function readLocalConfig(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (_) {
+    return {};
+  }
+}
+
+function configuredPath(value, baseDir) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  return path.isAbsolute(text) ? text : path.resolve(baseDir, text);
+}
+
+function addLocalConfigCandidates(out, options) {
+  const file = options.localConfigPath || DEFAULT_LOCAL_CONFIG_FILE;
+  const config = options.localConfig || readLocalConfig(file);
+  const baseDir = path.dirname(file);
+  addCandidate(out, configuredPath(config.sqlite3Exe, baseDir));
+}
+
 function sqliteCandidates(options = {}) {
   const env = options.env || process.env;
   const userHome = options.userHome || env.USERPROFILE || env.HOME || "";
   const out = [];
   addCandidate(out, env.CODEX_MOBILE_SQLITE3_EXE);
   addCandidate(out, env.SQLITE3_EXE);
+  addLocalConfigCandidates(out, options);
   if (userHome) {
     const wingetRoot = path.join(userHome, "AppData", "Local", "Microsoft", "WinGet", "Packages");
     addCandidate(out, path.join(

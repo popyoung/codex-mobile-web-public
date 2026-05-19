@@ -23,7 +23,6 @@ for (const name of [
 process.env.CODEX_MOBILE_KEY = "unit-test-key";
 
 const {
-  isSyntheticRolloutUserText,
   mobileConnectLoginUrl,
   notificationOpenPathForThread,
   notificationSpecificConversationTitle,
@@ -37,7 +36,6 @@ const {
   serverRequestNotificationOpenUrl,
   serverRequestNotificationTitle,
   serverRequestThreadId,
-  titleFromRollout,
 } = require("../server");
 
 function responseCapture() {
@@ -175,31 +173,44 @@ test("notification conversation titles reject identifiers and placeholders", () 
   assert.equal(notificationSpecificConversationTitle("真实会话标题"), "真实会话标题");
 });
 
-test("rollout title extraction skips synthetic context messages", (t) => {
+test("turn completion title avoids rollout guesses while body can use rollout reply preview", async (t) => {
   const rolloutPath = path.join(os.tmpdir(), `codex-mobile-web-rollout-title-${process.pid}-${Date.now()}.jsonl`);
-  const synthetic = {
+  const agentsInstructions = {
     type: "response_item",
     payload: {
       type: "message",
       role: "user",
-      content: [{ type: "input_text", text: "<environment_context>\n<cwd>D:\\Git\\project</cwd>\n</environment_context>" }],
+      content: [{
+        type: "input_text",
+        text: "# AGENTS.md instructions for D:\\Git\\QMT\n\n<INSTRUCTIONS>\n# AI 贡献要求\n...</INSTRUCTIONS>",
+      }],
     },
   };
-  const real = {
+  const assistantReply = {
     type: "response_item",
     payload: {
       type: "message",
-      role: "user",
-      content: [{ type: "input_text", text: "真正的会话标题\n第二行内容" }],
+      role: "assistant",
+      content: [{ type: "output_text", text: "已完成检查，发现两个可疑点。" }],
     },
   };
 
-  fs.writeFileSync(rolloutPath, `${JSON.stringify(synthetic)}\n${JSON.stringify(real)}\n`, "utf8");
+  fs.writeFileSync(rolloutPath, `${JSON.stringify(agentsInstructions)}\n${JSON.stringify(assistantReply)}\n`, "utf8");
   t.after(() => fs.rmSync(rolloutPath, { force: true }));
 
-  assert.equal(isSyntheticRolloutUserText(synthetic.payload.content[0].text), true);
-  assert.equal(isSyntheticRolloutUserText(real.payload.content[0].text), false);
-  assert.equal(titleFromRollout(rolloutPath), "真正的会话标题 第二行内容");
+  const message = await ntfyTurnCompletedMessage({
+    turnId: "turn-main",
+  }, {
+    params: {
+      thread: {
+        rolloutPath,
+      },
+    },
+  });
+
+  assert.equal(message.title, "Codex Mobile Web");
+  assert.match(message.body, /^已完成检查，发现两个可疑点。\nOpen Mobile Web:/);
+  assert.doesNotMatch(message.title, /AGENTS\.md/);
 });
 
 test("/open serves a bridge page instead of redirecting", () => {
