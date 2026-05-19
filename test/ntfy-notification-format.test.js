@@ -36,6 +36,7 @@ const {
   serverRequestNotificationOpenUrl,
   serverRequestNotificationTitle,
   serverRequestThreadId,
+  shouldSendNtfyTurnCompleted,
 } = require("../server");
 
 function responseCapture() {
@@ -171,6 +172,35 @@ test("notification conversation titles reject identifiers and placeholders", () 
   assert.equal(notificationSpecificConversationTitle("019e353d...9578"), "");
   assert.equal(notificationSpecificConversationTitle("Codex Mobile Web"), "");
   assert.equal(notificationSpecificConversationTitle("真实会话标题"), "真实会话标题");
+});
+
+test("ntfy turn completion uses main-thread filtering", () => {
+  const options = (classification) => ({
+    classifyThread: () => classification,
+    forget: false,
+    log: false,
+  });
+
+  assert.equal(shouldSendNtfyTurnCompleted({
+    turnId: "turn-main",
+    threadId: "thread-main",
+  }, options("main")), true);
+
+  assert.equal(shouldSendNtfyTurnCompleted({
+    turnId: "turn-unknown",
+    threadId: "019e4079-2826-72d3-94f6-12464d515134",
+  }, options("unknown")), false);
+
+  assert.equal(shouldSendNtfyTurnCompleted({
+    turnId: "turn-child",
+    threadId: "thread-child",
+  }, options("subagent")), false);
+
+  assert.equal(shouldSendNtfyTurnCompleted({
+    turnId: "turn-agent",
+    threadId: "thread-main",
+    agentRole: "explorer",
+  }, options("main")), false);
 });
 
 test("turn completion title avoids rollout guesses while body can use rollout reply preview", async (t) => {

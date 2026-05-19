@@ -3112,14 +3112,24 @@ function maybeSendNtfyTurnCompletedEvent(params) {
   const meta = pushTurnMeta(params, observed);
   if (!meta.threadId) return false;
   meta.completedAt = meta.completedAt || Date.now();
-  if (meta.agentNickname || meta.agentRole) {
-    forgetNtfyObservedTurn(turnId);
-    console.log(`[ntfy] turn completed skipped subagent metadata thread=${shortIdentifier(meta.threadId)} turn=${shortIdentifier(turnId)}`);
-    return false;
-  }
+  if (!shouldSendNtfyTurnCompleted(meta, { event: "turn/completed" })) return false;
   const completedAt = meta.completedAt || Date.now();
   const threadTitle = meta.threadTitle || pushThreadTitle(params, meta.threadId);
   return sendNtfyTurnCompletedOnce(meta, { turnId, threadTitle, completedAt, params });
+}
+
+function shouldSendNtfyTurnCompleted(meta, options = {}) {
+  const decision = shouldTrackTurnForWebPush(meta, {
+    classifyThread: options.classifyThread || classifyWebPushThreadId,
+  });
+  if (decision.track) return true;
+  if (options.forget !== false) forgetNtfyObservedTurn(meta && meta.turnId);
+  if (options.log !== false) {
+    const event = String(options.event || "turn/completed");
+    const reason = String(decision.reason || "not-tracked");
+    console.log(`[ntfy] ${event} skipped ${reason} thread=${shortIdentifier(meta && meta.threadId)} turn=${shortIdentifier(meta && meta.turnId)}`);
+  }
+  return false;
 }
 
 function logWebPushDecision(event, decision, meta) {
@@ -3205,10 +3215,7 @@ function maybeSendFinalAgentMessageNtfy(method, params) {
   const meta = pushTurnMeta(params, ntfyObservedTurns.get(turnId) || pushObservedTurns.get(turnId) || null);
   meta.completedAt = turnTimestampMs(params, "completedAtMs") || meta.completedAt || Date.now();
   if (!meta.threadId) return false;
-  if (meta.agentNickname || meta.agentRole) {
-    logWebPushDecision("item/completed", { track: false, reason: "subagent-thread-metadata" }, meta);
-    return false;
-  }
+  if (!shouldSendNtfyTurnCompleted(meta, { event: "item/completed" })) return false;
   prunePushSentTurns();
   const completedAt = meta.completedAt || Date.now();
   const threadTitle = meta.threadTitle || pushThreadTitle(params, meta.threadId);
@@ -6547,4 +6554,5 @@ module.exports = {
   serverRequestNotificationTitle,
   serverRequestThreadId,
   serverRequestResponsePayload,
+  shouldSendNtfyTurnCompleted,
 };

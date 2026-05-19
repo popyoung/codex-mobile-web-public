@@ -108,7 +108,9 @@ test("server wires web push filtering to thread spawn edges", () => {
   assert.match(serverJs, /String\(item\.phase \|\| "final"\)\.toLowerCase\(\) === "final"/);
   assert.match(serverJs, /maybeSendFinalAgentMessageNtfy\(method, params\)/);
   assert.match(serverJs, /if \(!meta\.threadId\) return false;/);
-  assert.match(serverJs, /if \(meta\.agentNickname \|\| meta\.agentRole\)/);
+  assert.match(serverJs, /function shouldSendNtfyTurnCompleted\(meta, options = \{\}\)/);
+  assert.match(serverJs, /if \(!shouldSendNtfyTurnCompleted\(meta, \{ event: "turn\/completed" \}\)\) return false;/);
+  assert.match(serverJs, /if \(!shouldSendNtfyTurnCompleted\(meta, \{ event: "item\/completed" \}\)\) return false;/);
   assert.match(serverJs, /sendNtfyTurnCompletedOnce\(meta, \{ turnId, threadTitle, completedAt, params \}\)/);
   assert.match(serverJs, /function latestAssistantReplyPreview\(params, meta = \{\}\)/);
   assert.match(serverJs, /function rolloutPathForThreadId\(threadId\)/);
