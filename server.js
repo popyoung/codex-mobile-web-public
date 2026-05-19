@@ -2957,8 +2957,19 @@ async function ntfyTurnCompletedMessage(meta, details = {}) {
   };
 }
 
+function isGenericNtfyTurnCompletedMessage(message) {
+  const title = notificationSpecificConversationTitle(message && message.title);
+  const firstLine = String((message && message.body) || "").split(/\r?\n/, 1)[0] || "";
+  return !title && /^Turn completed - \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(firstLine.trim());
+}
+
 async function sendNtfyTurnCompleted(meta, details = {}) {
-  return sendNtfyNotification(await ntfyTurnCompletedMessage(meta, details));
+  const message = await ntfyTurnCompletedMessage(meta, details);
+  if (isGenericNtfyTurnCompletedMessage(message)) {
+    console.log(`[ntfy] turn completed skipped generic notification thread=${shortIdentifier(meta && meta.threadId)} turn=${shortIdentifier(meta && meta.turnId)}`);
+    return { sent: 0, skipped: true, reason: "generic-turn-completed" };
+  }
+  return sendNtfyNotification(message);
 }
 
 function pushThreadId(params) {
@@ -6533,6 +6544,7 @@ module.exports = {
   mobileConnectLoginUrl,
   notificationOpenPathForThread,
   notificationSpecificConversationTitle,
+  isGenericNtfyTurnCompletedMessage,
   ntfyHeaders,
   ntfyPublishUrl,
   ntfyTurnCompletedMessage,

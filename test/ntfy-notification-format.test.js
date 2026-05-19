@@ -23,6 +23,7 @@ for (const name of [
 process.env.CODEX_MOBILE_KEY = "unit-test-key";
 
 const {
+  isGenericNtfyTurnCompletedMessage,
   mobileConnectLoginUrl,
   notificationOpenPathForThread,
   notificationSpecificConversationTitle,
@@ -201,6 +202,23 @@ test("ntfy turn completion uses main-thread filtering", () => {
     threadId: "thread-main",
     agentRole: "explorer",
   }, options("main")), false);
+});
+
+test("generic ntfy turn completion fallback is detected as non-actionable", () => {
+  assert.equal(isGenericNtfyTurnCompletedMessage({
+    title: "Codex Mobile Web",
+    body: "Turn completed - 2026-05-19 21:47:09\nOpen Mobile Web: http://192.168.1.100:8787/open?thread=019e4079-2826-72d3-94f6-12464d515134",
+  }), true);
+
+  assert.equal(isGenericNtfyTurnCompletedMessage({
+    title: "真实会话标题",
+    body: "Turn completed - 2026-05-19 21:47:09\nOpen Mobile Web: http://192.168.1.100:8787/open?thread=thread-main",
+  }), false);
+
+  assert.equal(isGenericNtfyTurnCompletedMessage({
+    title: "Codex Mobile Web",
+    body: "已经处理完成。\nOpen Mobile Web: http://192.168.1.100:8787/open?thread=thread-main",
+  }), false);
 });
 
 test("turn completion title avoids rollout guesses while body can use rollout reply preview", async (t) => {
