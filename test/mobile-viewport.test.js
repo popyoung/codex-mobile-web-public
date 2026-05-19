@@ -37,8 +37,8 @@ test("mobile viewport and early guards disable page zoom", () => {
 });
 
 test("public app shell cache advances after frontend visibility changes", () => {
-  assert.match(swJs, /codex-mobile-shell-v63/);
-  assert.match(appJs, /CLIENT_BUILD_ID = "0\.1\.9\|codex-mobile-shell-v63"/);
+  assert.match(swJs, /codex-mobile-shell-v64/);
+  assert.match(appJs, /CLIENT_BUILD_ID = "0\.1\.9\|codex-mobile-shell-v64"/);
   assert.match(swJs, /"\/api-client\.js"/);
   assert.match(swJs, /"\/runtime-settings\.js"/);
   assert.match(swJs, /"\/draft-store\.js"/);
@@ -49,6 +49,15 @@ test("public app shell cache advances after frontend visibility changes", () => 
   assert.match(appJs, /"\/conversation-scroll\.js"/);
   assert.match(appJs, /navigator\.serviceWorker\.register\("\/sw\.js"\)/);
   assert.match(appJs, /state\.serviceWorkerRegistration\.update\(\)\.catch/);
+});
+
+test("message composer is kept visible during mobile keyboard and IME changes", () => {
+  assert.match(viewportMetricsJs, /function scrollDeltaToRevealRect\(input = \{\}\)/);
+  assert.match(appJs, /function ensureFocusedComposerVisible\(\)/);
+  assert.match(appJs, /viewportMetrics\.scrollDeltaToRevealRect\(\{/);
+  assert.match(appJs, /"messageInput"\)\.addEventListener\("focus", \(\) => scheduleFocusedComposerVisible\(\)\)/);
+  assert.match(appJs, /"messageInput"\)\.addEventListener\("compositionupdate", \(\) => scheduleFocusedComposerVisible/);
+  assert.match(appJs, /window\.visualViewport\.addEventListener\("resize", \(\) => \{[\s\S]*scheduleFocusedComposerVisible\(\)/);
 });
 
 test("push notification control stays hidden when the browser cannot enable it", () => {

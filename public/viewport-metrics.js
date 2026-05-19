@@ -58,8 +58,17 @@
     };
   }
 
+  function scrollDeltaToRevealRect(input = {}) {
+    const rectBottom = Number(input.rectBottom);
+    const visibleBottom = positiveNumber(input.visualBottom) || positiveNumber(input.viewportHeight);
+    const margin = Math.max(0, Number(input.margin) || 0);
+    if (!Number.isFinite(rectBottom) || rectBottom <= 0 || !visibleBottom) return 0;
+    return Math.max(0, Math.ceil(rectBottom - (visibleBottom - margin)));
+  }
+
   return {
     isKeyboardEditable,
     measureViewport,
+    scrollDeltaToRevealRect,
   };
 }));

@@ -146,7 +146,7 @@ const MAX_COMMAND_OUTPUT_CHARS = 16000;
 const MAX_LIVE_TEXT_CHARS = 60000;
 const MAX_VISIBLE_TURNS = 12;
 const MAX_RETAINED_OPERATIONS_PER_TURN = 1;
-const CLIENT_BUILD_ID = "0.1.9|codex-mobile-shell-v63";
+const CLIENT_BUILD_ID = "0.1.9|codex-mobile-shell-v64";
 const PAGE_REFRESH_CHECK_INTERVAL_MS = 60000;
 const PAGE_REFRESH_MIN_CHECK_INTERVAL_MS = 12000;
 const PAGE_SHELL_ASSETS = Object.freeze([
@@ -180,6 +180,8 @@ const DRAFT_SAVE_DEBOUNCE_MS = 250;
 const FONT_SIZE_VALUES = new Set(["small", "default", "large", "xlarge", "xxlarge"]);
 const MENU_OVERLAY_MEDIA = "(max-width: 1180px), (pointer: coarse) and (max-width: 1400px)";
 const TABLET_SPLIT_MEDIA = "(pointer: coarse) and (orientation: landscape) and (min-width: 900px) and (min-height: 600px)";
+const COMPOSER_REVEAL_MARGIN_PX = 14;
+const COMPOSER_REVEAL_DELAYS_MS = [0, 80, 240, 520];
 const SIDEBAR_EDGE_SWIPE_PX = 34;
 const SIDEBAR_EDGE_OPEN_MIN_PX = 76;
 const SIDEBAR_EDGE_OPEN_RATIO = 0.22;
@@ -303,6 +305,15 @@ function viewportHeight() {
   return viewportState().height;
 }
 
+function visualViewportBottom() {
+  if (window.visualViewport) {
+    const height = Number(window.visualViewport.height) || 0;
+    const offsetTop = Math.max(0, Number(window.visualViewport.offsetTop) || 0);
+    if (height > 0) return height + offsetTop;
+  }
+  return window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 0;
+}
+
 function updateViewportVars() {
   const viewport = viewportState();
   if (viewport.keyboardShrunk) {
@@ -311,6 +322,45 @@ function updateViewportVars() {
     document.documentElement.style.removeProperty("--app-height");
   }
   document.documentElement.classList.toggle("keyboard-open", viewport.keyboardShrunk);
+}
+
+function focusedMessageInput() {
+  const input = $("messageInput");
+  return input && document.activeElement === input ? input : null;
+}
+
+function ensureFocusedComposerVisible() {
+  const input = focusedMessageInput();
+  if (!input) return;
+  updateViewportVars();
+  updateComposerHeightVar();
+  const composer = $("composer") || input;
+  const rect = composer.getBoundingClientRect();
+  const delta = viewportMetrics.scrollDeltaToRevealRect({
+    rectBottom: rect.bottom,
+    visualBottom: visualViewportBottom(),
+    margin: COMPOSER_REVEAL_MARGIN_PX,
+  });
+  if (delta <= 0) return;
+  try {
+    window.scrollBy({ top: delta, left: 0, behavior: "auto" });
+  } catch {
+    window.scrollBy(0, delta);
+  }
+  if (typeof composer.scrollIntoView === "function") {
+    try {
+      composer.scrollIntoView({ block: "end", inline: "nearest" });
+    } catch {
+      composer.scrollIntoView(false);
+    }
+  }
+}
+
+function scheduleFocusedComposerVisible(delays = COMPOSER_REVEAL_DELAYS_MS) {
+  if (!focusedMessageInput()) return;
+  for (const delay of delays) {
+    window.setTimeout(ensureFocusedComposerVisible, Math.max(0, delay));
+  }
 }
 
 function createSubmissionId() {
@@ -7347,7 +7397,12 @@ function wireUi() {
     if (state.sendButtonHint && !state.composerBusy) state.sendButtonHint = "";
     updateComposerControls();
     scheduleCurrentDraftSave();
+    scheduleFocusedComposerVisible([0, 80, 220]);
   });
+  $("messageInput").addEventListener("focus", () => scheduleFocusedComposerVisible());
+  $("messageInput").addEventListener("compositionstart", () => scheduleFocusedComposerVisible([0, 80, 220]));
+  $("messageInput").addEventListener("compositionupdate", () => scheduleFocusedComposerVisible([0, 80, 220]));
+  $("messageInput").addEventListener("compositionend", () => scheduleFocusedComposerVisible([0, 80, 220, 520]));
   $("messageInput").addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.shiftKey) return;
     if (!composerHasContent() || state.composerBusy) return;
@@ -7432,6 +7487,7 @@ function wireUi() {
     followViewportChangeToBottom("resize");
     updateViewportVars();
     updateComposerHeightVar();
+    scheduleFocusedComposerVisible([0, 80, 220]);
     scheduleViewportBottomFollowScroll();
     scheduleVisualRecovery("resize", 40, { render: false, heavy: false, delays: [40, 180] });
   });
@@ -7440,12 +7496,14 @@ function wireUi() {
       followViewportChangeToBottom("visual-viewport-resize");
       updateViewportVars();
       updateComposerHeightVar();
+      scheduleFocusedComposerVisible();
       scheduleViewportBottomFollowScroll();
       scheduleVisualRecovery("visual-viewport", 40, { render: false, heavy: false, delays: [40, 180, 520] });
     });
     window.visualViewport.addEventListener("scroll", () => {
       followViewportChangeToBottom("visual-viewport-scroll");
       updateViewportVars();
+      scheduleFocusedComposerVisible([0, 80, 220]);
       scheduleViewportBottomFollowScroll();
       scheduleVisualRecovery("visual-viewport-scroll", 40, { render: false, heavy: false, delays: [40, 180] });
     });

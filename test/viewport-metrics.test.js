@@ -59,3 +59,24 @@ test("viewport metrics accept text inputs and textareas as keyboard owners", () 
   assert.equal(viewportMetrics.isKeyboardEditable({ tagName: "INPUT", type: "text", readOnly: true }), false);
   assert.equal(viewportMetrics.isKeyboardEditable({ tagName: "TEXTAREA", disabled: true }), false);
 });
+
+test("viewport metrics compute the scroll needed to reveal a covered composer", () => {
+  assert.equal(viewportMetrics.scrollDeltaToRevealRect({
+    rectBottom: 720,
+    visualBottom: 640,
+    margin: 14,
+  }), 94);
+
+  assert.equal(viewportMetrics.scrollDeltaToRevealRect({
+    rectBottom: 600,
+    visualBottom: 640,
+    margin: 14,
+  }), 0);
+
+  assert.equal(viewportMetrics.scrollDeltaToRevealRect({
+    rectBottom: 720,
+    visualBottom: 0,
+    viewportHeight: 800,
+    margin: 14,
+  }), 0);
+});
