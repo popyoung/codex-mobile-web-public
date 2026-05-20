@@ -404,6 +404,11 @@ function emitSyntheticUserMessage(notification, source, signature) {
 function scheduleSyntheticUserMessage(notification, source) {
   const signature = userMessageNotificationSignature(notification);
   if (!signature) return false;
+  pruneSyntheticUserMessageMemory();
+  if (emittedSyntheticUserMessages.has(signature.key)) {
+    log(`skipped duplicate synthetic user message thread=${signature.threadId} turn=${signature.turnId} source=${source}`);
+    return false;
+  }
   const existing = pendingSyntheticUserMessages.get(signature.key);
   if (existing && existing.timer) clearTimeout(existing.timer);
   const entry = {
@@ -483,6 +488,22 @@ function handleMuxMethod(client, message) {
     });
   }
   return true;
+}
+
+function scheduleTurnSteerUserMessage(request, internalId) {
+  if (!request || request.method !== "turn/steer" || isMobileWebClient(request.client)) return false;
+  const params = request.params || {};
+  const threadId = params.threadId ? String(params.threadId) : "";
+  const turnId = params.expectedTurnId ? String(params.expectedTurnId) : String(params.turnId || "");
+  if (!threadId || !turnId || !Array.isArray(params.input) || !params.input.length) return false;
+  const notification = buildUserMessageNotification({
+    threadId,
+    turnId,
+    input: cloneJson(params.input),
+    muxRequestId: internalId || `${request.client.id}:${String(request.originalId)}`,
+  });
+  if (!notification) return false;
+  return scheduleSyntheticUserMessage(notification, internalId || request.client.id);
 }
 
 function rememberPendingMobileTurnStart(internalId, client, message) {
@@ -657,6 +678,7 @@ function handleChildLine(line) {
       if (!message.error) initializeResult = message.result || {};
     }
     logThreadRpcResponse(request, message);
+    if (!message.error) scheduleTurnSteerUserMessage(request, String(message.id));
     message.id = request.originalId;
     sendToClient(request.client, message);
     if (request.method === "initialize" && !message.error) {

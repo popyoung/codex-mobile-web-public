@@ -281,6 +281,74 @@ test("mux echoes mobile new-turn user messages to desktop clients", async (t) =>
   assert.equal(echoed.params.item.content[0].text, "hello from phone");
 });
 
+test("mux echoes client turn steering user messages to mobile clients", async (t) => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "codex-mobile-protocol-"));
+  const codexHome = path.join(tempRoot, "codex-home");
+  const endpointFile = path.join(codexHome, "app-server-mux", "endpoint.json");
+  const logFile = path.join(codexHome, "app-server-mux", "mux.log");
+  const child = spawn(process.execPath, [muxPath], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      CODEX_HOME: codexHome,
+      CODEX_MUX_STANDALONE: "1",
+      CODEX_MUX_HOST: "127.0.0.1",
+      CODEX_MUX_PORT: "0",
+      CODEX_MUX_CODEX_EXE: process.execPath,
+      CODEX_MUX_CODEX_ARGS: mockCodexPath,
+      CODEX_MUX_LOG_FILE: logFile,
+      CODEX_MUX_ENDPOINT_FILE: endpointFile,
+      CODEX_MUX_SYNTHETIC_USER_MESSAGE_DELAY_MS: "20",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(() => {
+    child.kill("SIGTERM");
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  const endpoint = await waitFor(() => readJsonFile(endpointFile));
+  const desktop = await connectJsonl(endpoint.port);
+  const mobile = await connectJsonl(endpoint.port);
+  t.after(() => desktop.destroy());
+  t.after(() => mobile.destroy());
+  const desktopMessages = collectJsonLines(desktop);
+  const mobileMessages = collectJsonLines(mobile);
+
+  writeJsonLine(desktop, {
+    jsonrpc: "2.0",
+    id: "desktop-init",
+    method: "initialize",
+    params: { clientInfo: { name: "Codex Desktop", title: "Codex Desktop" } },
+  });
+  writeJsonLine(mobile, {
+    jsonrpc: "2.0",
+    id: "mobile-init",
+    method: "initialize",
+    params: { clientInfo: { name: "codex-mobile-web", title: "Codex Mobile Web" } },
+  });
+
+  await waitFor(() => desktopMessages.find((message) => message.id === "desktop-init"));
+  await waitFor(() => mobileMessages.find((message) => message.id === "mobile-init"));
+
+  writeJsonLine(desktop, {
+    jsonrpc: "2.0",
+    id: "desktop-steer-1",
+    method: "turn/steer",
+    params: {
+      threadId: "thread-steer",
+      expectedTurnId: "turn-steer-1",
+      input: [{ type: "text", text: "guide from client", text_elements: [] }],
+    },
+  });
+
+  await waitFor(() => desktopMessages.find((message) => message.id === "desktop-steer-1"));
+  const echoed = await waitFor(() => threadUserMessages(mobileMessages, "thread-steer", "turn-steer-1")[0]);
+
+  assert.match(echoed.params.item.id, /^mux-user-thread-steer-turn-steer-1-/);
+  assert.equal(echoed.params.item.content[0].text, "guide from client");
+});
+
 test("mux cancels synthetic user messages when the real user message arrives first", async (t) => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "codex-mobile-protocol-"));
   const codexHome = path.join(tempRoot, "codex-home");

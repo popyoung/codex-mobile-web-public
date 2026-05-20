@@ -99,6 +99,38 @@ function handle(message) {
     return;
   }
 
+  if (message.method === "turn/steer") {
+    const threadId = message.params && message.params.threadId || "thread-1";
+    const turnId = message.params && (message.params.expectedTurnId || message.params.turnId) || "turn-1";
+    const input = Array.isArray(message.params && message.params.input) ? message.params.input : [];
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: {
+        threadId,
+        turnId,
+      },
+    });
+    if (emitRealUserMessage && input.length) {
+      setTimeout(() => {
+        send({
+          jsonrpc: "2.0",
+          method: "item/completed",
+          params: {
+            threadId,
+            turnId,
+            item: {
+              id: `real-user-${turnId}`,
+              type: "userMessage",
+              content: input,
+            },
+          },
+        });
+      }, realUserMessageDelayMs);
+    }
+    return;
+  }
+
   if (Object.prototype.hasOwnProperty.call(message, "id") && !message.method) {
     send({
       jsonrpc: "2.0",
