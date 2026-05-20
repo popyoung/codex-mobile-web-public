@@ -1621,6 +1621,33 @@ html.visual-recovering body::before {
   font-size: var(--content-small-font-size);
 }
 
+.history-load-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.history-load-more-text {
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.history-load-more-button {
+  flex: 0 0 auto;
+  color: var(--text-on-accent);
+  background: var(--accent-strong);
+  border: 0;
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.history-load-more-button:disabled {
+  opacity: 0.58;
+}
+
 .rollout-warning {
   max-width: 980px;
   margin: 0 auto 14px;

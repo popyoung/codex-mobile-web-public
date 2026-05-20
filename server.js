@@ -5504,7 +5504,7 @@ function threadFromTurnsList(threadId, summary, turnsResult) {
   const turns = sortTurnsChronologically(data).slice(-MAX_THREAD_TURNS);
   const latest = turns[turns.length - 1];
   const status = latest && isLiveTurn(latest) ? { type: "active" } : (summary && summary.status) || { type: "notLoaded" };
-  return annotateThreadRolloutStats(Object.assign({
+  const thread = annotateThreadRolloutStats(Object.assign({
     id: threadId,
     name: null,
     preview: threadId,
@@ -5515,6 +5515,13 @@ function threadFromTurnsList(threadId, summary, turnsResult) {
     turns,
     mobileReadMode: "turns-list",
   }, summary || {}, { id: threadId, status, turns, mobileReadMode: "turns-list" }));
+  if (turnsResult && turnsResult.nextCursor) {
+    thread.mobileOlderTurnsCursor = String(turnsResult.nextCursor);
+    thread.mobileHasOlderTurns = true;
+  } else {
+    thread.mobileHasOlderTurns = false;
+  }
+  return thread;
 }
 
 function isReadTimeoutError(err) {

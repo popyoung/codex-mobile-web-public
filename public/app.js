@@ -49,6 +49,7 @@ const state = {
   relativeTimeTimer: null,
   nowMs: Date.now(),
   threadLoadSeq: 0,
+  historyLoadSeq: 0,
   threadLoadController: null,
   refreshThreadController: null,
   threadListLoadSeq: 0,
@@ -145,8 +146,9 @@ const state = {
 const MAX_COMMAND_OUTPUT_CHARS = 16000;
 const MAX_LIVE_TEXT_CHARS = 60000;
 const MAX_VISIBLE_TURNS = 12;
+const HISTORY_PAGE_TURNS = 12;
 const MAX_RETAINED_OPERATIONS_PER_TURN = 1;
-const CLIENT_BUILD_ID = "0.1.9|codex-mobile-shell-v64";
+const CLIENT_BUILD_ID = "0.1.9|codex-mobile-shell-v65";
 const PAGE_REFRESH_CHECK_INTERVAL_MS = 60000;
 const PAGE_REFRESH_MIN_CHECK_INTERVAL_MS = 12000;
 const PAGE_SHELL_ASSETS = Object.freeze([
@@ -2284,12 +2286,66 @@ function mergeTurnPreservingVisibleItems(existingTurn, incomingTurn) {
   return merged;
 }
 
+function turnOrderMs(turn) {
+  const raw = turn && (turn.startedAtMs || turn.completedAtMs || turn.startedAt || turn.completedAt);
+  const numeric = Number(raw);
+  if (Number.isFinite(numeric) && numeric > 0) return numeric > 10_000_000_000 ? numeric : numeric * 1000;
+  const parsed = Date.parse(String(raw || ""));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function compareTurnsChronologically(left, right) {
+  const leftMs = turnOrderMs(left);
+  const rightMs = turnOrderMs(right);
+  if (leftMs && rightMs && leftMs !== rightMs) return leftMs - rightMs;
+  return String((left && left.id) || "").localeCompare(String((right && right.id) || ""));
+}
+
+function sortTurnsChronologically(turns) {
+  return (turns || []).slice().sort(compareTurnsChronologically);
+}
+
+function mergeTurnLists(existingTurns, incomingTurns) {
+  const byId = new Map();
+  const anonymous = [];
+  for (const turn of existingTurns || []) {
+    if (!turn) continue;
+    if (turn.id) byId.set(turn.id, turn);
+    else anonymous.push(turn);
+  }
+  for (const turn of incomingTurns || []) {
+    if (!turn) continue;
+    if (!turn.id) {
+      anonymous.push(turn);
+      continue;
+    }
+    byId.set(turn.id, byId.has(turn.id) ? mergeTurnPreservingVisibleItems(byId.get(turn.id), turn) : turn);
+  }
+  return sortTurnsChronologically([...anonymous, ...byId.values()]);
+}
+
 function mergeThreadPreservingVisibleItems(existingThread, incomingThread) {
   if (!existingThread || !incomingThread || existingThread.id !== incomingThread.id) return incomingThread;
   const existingTurns = Array.isArray(existingThread.turns) ? existingThread.turns : [];
   const incomingTurns = Array.isArray(incomingThread.turns) ? incomingThread.turns : null;
   const existingById = new Map(existingTurns.map((turn) => [turn.id, turn]));
   const merged = Object.assign({}, existingThread, incomingThread);
+  if (existingThread.mobileHistoryExpanded && !incomingThread.mobileHistoryExpanded) {
+    merged.mobileHistoryExpanded = true;
+  }
+  if (existingThread.mobileVisibleTurnCount && !incomingThread.mobileVisibleTurnCount) {
+    merged.mobileVisibleTurnCount = existingThread.mobileVisibleTurnCount;
+  }
+  if (existingThread.mobileOlderTurnsCursor && !incomingThread.mobileOlderTurnsCursor) {
+    merged.mobileOlderTurnsCursor = existingThread.mobileOlderTurnsCursor;
+  }
+  if (existingThread.mobileHasOlderTurns && !Object.prototype.hasOwnProperty.call(incomingThread, "mobileHasOlderTurns")) {
+    merged.mobileHasOlderTurns = true;
+  }
+  if (existingThread.mobileHistoryExpanded
+    && Number(existingThread.mobileOmittedTurnCount || 0) < Number(incomingThread.mobileOmittedTurnCount || 0)) {
+    merged.mobileOmittedTurnCount = existingThread.mobileOmittedTurnCount || 0;
+  }
   if (!Object.prototype.hasOwnProperty.call(incomingThread, "mobileLoading")) {
     delete merged.mobileLoading;
   }
@@ -2300,6 +2356,10 @@ function mergeThreadPreservingVisibleItems(existingThread, incomingThread) {
     delete merged.mobileReadWarning;
   }
   if (!incomingTurns) return merged;
+  if (existingThread.mobileHistoryExpanded) {
+    merged.turns = mergeTurnLists(existingTurns, incomingTurns);
+    return merged;
+  }
   merged.turns = incomingTurns.map((incomingTurn) => {
     const existingTurn = existingById.get(incomingTurn.id);
     return existingTurn ? mergeTurnPreservingVisibleItems(existingTurn, incomingTurn) : incomingTurn;
@@ -2364,12 +2424,49 @@ function approvalRequestsSignature(threadId) {
   }));
 }
 
+function visibleTurnLimit(thread) {
+  const configured = Number(thread && thread.mobileVisibleTurnCount);
+  return Math.max(MAX_VISIBLE_TURNS, Number.isFinite(configured) ? Math.floor(configured) : MAX_VISIBLE_TURNS);
+}
+
+function visibleTurnsForThread(thread) {
+  return (thread && Array.isArray(thread.turns) ? thread.turns : []).slice(-visibleTurnLimit(thread));
+}
+
+function hiddenLoadedTurnCount(thread) {
+  const turns = thread && Array.isArray(thread.turns) ? thread.turns : [];
+  return Math.max(0, turns.length - visibleTurnsForThread(thread).length);
+}
+
+function loadedHistoryCanExpand(thread) {
+  return hiddenLoadedTurnCount(thread) > 0;
+}
+
+function olderTurnsCursorFromThread(thread) {
+  if (thread && thread.mobileOlderTurnsCursor) return String(thread.mobileOlderTurnsCursor);
+  const turns = thread && Array.isArray(thread.turns) ? thread.turns.filter((turn) => turn && turn.id) : [];
+  if (!turns.length) return "";
+  return JSON.stringify({ turnId: String(turns[0].id), includeAnchor: false });
+}
+
+function olderHistoryCanFetch(thread) {
+  if (!thread || thread.mobileHistoryExhausted) return false;
+  if (thread.mobileOlderTurnsCursor) return true;
+  if (thread.mobileHasOlderTurns) return true;
+  if (Number(thread.mobileOmittedTurnCount || 0) > 0) return true;
+  return false;
+}
+
+function olderHistoryCanLoad(thread) {
+  return loadedHistoryCanExpand(thread) || olderHistoryCanFetch(thread);
+}
+
 function conversationRenderSignature(thread) {
   if (!thread) return "home";
   if (thread.mobileLoadError) return `load-error|${state.currentThreadId || thread.id || ""}|${thread.mobileLoadError}`;
   if (thread.mobileLoading) return `loading|${state.currentThreadId || thread.id || ""}`;
   cleanupLeavingItems();
-  const turns = (thread.turns || []).slice(-MAX_VISIBLE_TURNS);
+  const turns = visibleTurnsForThread(thread);
   const omitted = Number(thread.mobileOmittedTurnCount || 0) + Math.max(0, (thread.turns || []).length - turns.length);
   const leavingKeys = Array.from(state.leavingItems.entries())
     .filter(([, value]) => value && value.threadId === (state.currentThreadId || thread.id || ""))
@@ -2382,6 +2479,10 @@ function conversationRenderSignature(thread) {
     rolloutWarningDismissed: isRolloutWarningDismissed(thread),
     rolloutWarningThresholdBytes: rolloutThresholdBytes(thread),
     omitted,
+    visibleTurnLimit: visibleTurnLimit(thread),
+    olderHistoryCanLoad: olderHistoryCanLoad(thread),
+    historyLoading: Boolean(thread.mobileHistoryLoading),
+    historyError: thread.mobileHistoryError || "",
     leavingKeys,
     approvals: approvalRequestsSignature(state.currentThreadId || thread.id || ""),
     turns: turns.map((turn) => {
@@ -3293,6 +3394,75 @@ async function refreshCurrentThread() {
   scheduleLivePollIfNeeded();
 }
 
+function turnsFromListResult(result) {
+  const turns = Array.isArray(result && result.data)
+    ? result.data
+    : Array.isArray(result && result.turns)
+      ? result.turns
+      : [];
+  return sortTurnsChronologically(turns);
+}
+
+function expandLoadedHistory(thread) {
+  const currentLimit = visibleTurnLimit(thread);
+  const nextLimit = Math.min((thread.turns || []).length, currentLimit + HISTORY_PAGE_TURNS);
+  thread.mobileVisibleTurnCount = nextLimit;
+  thread.mobileHistoryExpanded = true;
+  thread.mobileHistoryError = "";
+  return nextLimit > currentLimit;
+}
+
+function applyOlderTurnsPage(thread, result) {
+  const incomingTurns = turnsFromListResult(result);
+  const beforeIds = new Set((thread.turns || []).map((turn) => turn && turn.id).filter(Boolean));
+  thread.turns = mergeTurnLists(incomingTurns, thread.turns || []);
+  const added = incomingTurns.filter((turn) => turn && turn.id && !beforeIds.has(turn.id)).length;
+  thread.mobileHistoryExpanded = true;
+  thread.mobileVisibleTurnCount = Math.min((thread.turns || []).length, visibleTurnLimit(thread) + Math.max(added, incomingTurns.length ? HISTORY_PAGE_TURNS : 0));
+  thread.mobileOlderTurnsCursor = result && result.nextCursor ? String(result.nextCursor) : "";
+  thread.mobileHasOlderTurns = Boolean(thread.mobileOlderTurnsCursor);
+  thread.mobileHistoryExhausted = !thread.mobileOlderTurnsCursor;
+  thread.mobileHistoryError = "";
+  if (added > 0 && Number(thread.mobileOmittedTurnCount || 0) > 0) {
+    thread.mobileOmittedTurnCount = Math.max(0, Number(thread.mobileOmittedTurnCount || 0) - added);
+  }
+  return added;
+}
+
+async function loadOlderTurns() {
+  const thread = state.currentThread;
+  const threadId = state.currentThreadId || (thread && thread.id);
+  if (!thread || !threadId || thread.mobileHistoryLoading) return;
+  if (loadedHistoryCanExpand(thread)) {
+    if (expandLoadedHistory(thread)) renderCurrentThread({ preserveScroll: true });
+    return;
+  }
+  const cursor = olderTurnsCursorFromThread(thread);
+  if (!cursor) return;
+  const seq = state.historyLoadSeq + 1;
+  state.historyLoadSeq = seq;
+  thread.mobileHistoryLoading = true;
+  thread.mobileHistoryError = "";
+  renderCurrentThread();
+  try {
+    const params = new URLSearchParams({
+      limit: String(HISTORY_PAGE_TURNS),
+      sortDirection: "desc",
+      cursor,
+    });
+    const result = await api(`/api/threads/${encodeURIComponent(threadId)}/turns?${params}`, { timeoutMs: 20000 });
+    if (seq !== state.historyLoadSeq || state.currentThreadId !== threadId || state.currentThread !== thread) return;
+    thread.mobileHistoryLoading = false;
+    applyOlderTurnsPage(thread, result);
+    renderCurrentThread({ preserveScroll: true });
+  } catch (err) {
+    if (seq !== state.historyLoadSeq || state.currentThreadId !== threadId || state.currentThread !== thread) return;
+    thread.mobileHistoryLoading = false;
+    thread.mobileHistoryError = err.message || String(err);
+    renderCurrentThread();
+  }
+}
+
 function scheduleCurrentThreadRefresh(delay = 600) {
   clearTimeout(state.refreshTimer);
   state.refreshTimer = setTimeout(() => {
@@ -4076,6 +4246,9 @@ function updateConversationHtml(html, signature, options = {}) {
     scheduleScrollToBottomButtonUpdate();
     return false;
   }
+  const preserveScroll = options.preserveScroll && !options.stickToBottom;
+  const previousScrollHeight = preserveScroll ? conversation.scrollHeight : 0;
+  const previousScrollTop = preserveScroll ? conversation.scrollTop : 0;
   try {
     if (conversation.childNodes.length) patchHtml(conversation, html);
     else conversation.innerHTML = html;
@@ -4085,6 +4258,10 @@ function updateConversationHtml(html, signature, options = {}) {
   }
   state.renderedConversationSignature = signature;
   if (options.stickToBottom) scrollConversationToBottom();
+  else if (preserveScroll) {
+    conversation.scrollTop = Math.max(0, previousScrollTop + (conversation.scrollHeight - previousScrollHeight));
+    scheduleScrollToBottomButtonUpdate();
+  }
   else scheduleScrollToBottomButtonUpdate();
   return true;
 }
@@ -4217,6 +4394,30 @@ function threadReadWarningMessage(thread) {
   return "线程详情暂时没有完整读到，先显示本地摘要；稍后刷新会继续补全。";
 }
 
+function renderOlderHistoryControl(thread, omitted, previousKeys = new Set()) {
+  const canLoad = olderHistoryCanLoad(thread);
+  const loading = Boolean(thread && thread.mobileHistoryLoading);
+  const error = String(thread && thread.mobileHistoryError || "");
+  if (!canLoad && !loading && !error) return "";
+  const hiddenLoaded = hiddenLoadedTurnCount(thread);
+  const key = `history-more|${state.currentThreadId}|${omitted}|${hiddenLoaded}|${loading ? 1 : 0}|${error}`;
+  const text = error
+    ? `加载更早对话失败：${error}`
+    : omitted > 0
+      ? `还有 ${omitted.toLocaleString()} 轮较早对话未显示`
+      : "还有更早对话未显示";
+  const label = loading
+    ? "加载中…"
+    : hiddenLoaded > 0
+      ? "显示更早对话"
+      : "加载更早对话";
+  const disabled = loading ? " disabled" : "";
+  return `<div class="history-note history-load-more${entryAnimationClass(key, previousKeys)}" data-render-key="${escapeHtml(key)}">
+    <span class="history-load-more-text">${escapeHtml(text)}</span>
+    <button class="history-load-more-button" type="button" data-load-older-turns${disabled}>${escapeHtml(label)}</button>
+  </div>`;
+}
+
 function renderCurrentThread(options = {}) {
   state.nowMs = Date.now();
   if (state.newThreadDraft) {
@@ -4262,12 +4463,14 @@ function renderCurrentThread(options = {}) {
     updateTickTimer();
     return;
   }
-  const turns = (thread.turns || []).slice(-MAX_VISIBLE_TURNS);
+  const turns = visibleTurnsForThread(thread);
   const omitted = Number(thread.mobileOmittedTurnCount || 0) + Math.max(0, (thread.turns || []).length - turns.length);
   const omittedKey = `history|${state.currentThreadId}|${omitted}`;
   const omittedBanner = omitted > 0
+    && !olderHistoryCanLoad(thread)
     ? `<div class="history-note${entryAnimationClass(omittedKey, previousKeys)}" data-render-key="${escapeHtml(omittedKey)}">Older history hidden on mobile: ${omitted.toLocaleString()} turn(s)</div>`
     : "";
+  const olderHistoryControl = renderOlderHistoryControl(thread, omitted, previousKeys);
   const readWarningKey = `read-warning|${state.currentThreadId}|${thread.mobileReadMode || ""}|${thread.mobileReadWarning || ""}`;
   const readWarningMessage = threadReadWarningMessage(thread);
   const readWarning = readWarningMessage
@@ -4285,8 +4488,11 @@ function renderCurrentThread(options = {}) {
   const emptyMessage = readWarningMessage
     ? "暂时没有可显示的完整消息。共享模式恢复后刷新这个页面即可继续读取。"
     : "No visible turns.";
-  const html = rolloutWarning + omittedBanner + readWarning + (turnsHtml || approvalsHtml ? `${turnsHtml}${approvalsHtml}` : `<div class="empty-state entry-animate">${escapeHtml(emptyMessage)}</div>`);
-  updateConversationHtml(html, conversationRenderSignature(thread), { stickToBottom: shouldStickToBottom });
+  const html = rolloutWarning + olderHistoryControl + omittedBanner + readWarning + (turnsHtml || approvalsHtml ? `${turnsHtml}${approvalsHtml}` : `<div class="empty-state entry-animate">${escapeHtml(emptyMessage)}</div>`);
+  updateConversationHtml(html, conversationRenderSignature(thread), {
+    stickToBottom: shouldStickToBottom,
+    preserveScroll: options.preserveScroll === true,
+  });
   bindCurrentThreadActions();
   updateTickTimer();
 }
@@ -4415,6 +4621,8 @@ function bindCurrentThreadActions() {
   if (button) button.addEventListener("click", startNewThreadFromCurrent);
   const dismiss = $("conversation").querySelector("[data-dismiss-rollout-warning]");
   if (dismiss) dismiss.addEventListener("click", () => dismissRolloutWarning(state.currentThread));
+  const older = $("conversation").querySelector("[data-load-older-turns]");
+  if (older) older.addEventListener("click", () => loadOlderTurns().catch(showError));
 }
 
 function startThreadRequestBody(sourceThread = null, options = {}) {
