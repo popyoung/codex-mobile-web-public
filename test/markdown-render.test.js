@@ -14,6 +14,13 @@ test("ordered markdown lists keep their source numbering across blank-separated 
   assert.match(html, /<ol start="3"><li>third<\/li><\/ol>/);
 });
 
+test("ordered markdown lists start from their first item", () => {
+  const html = renderer.renderMarkdown("```text\n1. example\n```\n\n1. first\n2. second");
+
+  assert.match(html, /<ol><li>first<\/li><li>second<\/li><\/ol>/);
+  assert.doesNotMatch(html, /<ol start="2"><li>first/);
+});
+
 test("bare URLs render as safe clickable links", () => {
   const html = renderer.renderInlineMarkdown("Open https://example.com/a?b=1&c=2, or www.example.org.");
 
