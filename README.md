@@ -376,6 +376,8 @@ CODEX_MOBILE_MAX_UPLOAD_FILES=12
 
 这个动作不会原地改写或裁剪旧 rollout 文件；它通过“源线程写交接文件 + 新续接线程 + 旧线程归档”降低后续交互需要读取的历史文件体积。旧线程在交接文件生成且续接线程启动成功后才会归档，仍可从归档记录中找回。首条 bootstrap 会要求新线程先读取源线程交接文件，再读取工作区持久上下文，并显式避免确认与当前工作区无关的发布或提交规则。续接成功后，服务端还会把 `newThreadId -> sourceThreadId -> handoffFile` 追加到 `.agent-context/thread-handoffs/index.jsonl`；下一次继续压缩时，bootstrap 会带入最多几层 lineage 摘要，并明确要求 Agent 在历史事实、风险、未完成事项或架构判断不确定时先读取 lineage 指向的 handoff 文件，而不是凭当前上下文猜。
 
+新版 Codex app-server 已固定使用 limited history persistence，并忽略旧的 `persistExtendedHistory` 参数。Mobile Web 不再发送该废弃参数；长线程连续性依赖上述 handoff 文件、lineage 和 bootstrap 上下文，而不是依赖 app-server 保留完整历史。
+
 交接文件和 lineage index 都属于本地运行态资料。创建交接目录时，服务端会在 `.agent-context/thread-handoffs/.gitignore` 写入忽略规则，防止这些自动生成的 Markdown/JSONL 资料被误提交。
 
 线程列表中的任意线程都可以向左滑动露出 `归档` 按钮，用于直接归档不再需要显示的会话。这个动作会先弹出确认提示，确认后调用 `/api/threads/<threadId>/archive`，成功后刷新列表；如果归档的是当前打开线程，前端会清空当前详情视图并回到未选中状态。主动压缩续接不再放在线程行左滑动作里，仍保留在超阈值详情提示和长按菜单动作中。

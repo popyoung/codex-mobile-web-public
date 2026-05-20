@@ -4956,7 +4956,6 @@ async function createSourceContinuationHandoff({ cwd, sourceThreadId, sourceThre
     await codex.request("thread/resume", applyResumeRuntimeSettings({
       threadId,
       cwd,
-      persistExtendedHistory: true,
     }, runtimeSettings || {}), { timeoutMs: MUTATION_RPC_TIMEOUT_MS, retry: false });
   } catch (err) {
     if (!/already|loaded|active/i.test(err.message || "")) throw err;
@@ -5233,7 +5232,6 @@ async function startThreadFromRequestBody(body, options = {}) {
     dynamicTools: null,
     mockExperimentalField: null,
     experimentalRawEvents: false,
-    persistExtendedHistory: true,
   }, runtimeSettings);
   const result = await codex.request("thread/start", params, { timeoutMs: MUTATION_RPC_TIMEOUT_MS, retry: false });
   const threadId = threadIdFromStartResult(result);
@@ -5962,7 +5960,6 @@ async function handleApi(req, res) {
           dynamicTools: null,
           mockExperimentalField: null,
           experimentalRawEvents: false,
-          persistExtendedHistory: true,
         }, runtimeSettings);
         if (requestedModel) startParams.model = requestedModel;
         const startResult = await codex.request("thread/start", startParams, {
@@ -6310,7 +6307,6 @@ async function handleApi(req, res) {
     sendJson(res, 200, await codex.request("thread/resume", applyResumeRuntimeSettings({
       threadId,
       cwd: body.cwd || null,
-      persistExtendedHistory: true,
     }, runtimeSettings), { timeoutMs: MUTATION_RPC_TIMEOUT_MS, retry: false }));
     return;
   }
@@ -6376,7 +6372,6 @@ async function handleApi(req, res) {
           await codex.request("thread/resume", applyResumeRuntimeSettings({
             threadId,
             cwd: body.cwd || null,
-            persistExtendedHistory: true,
           }, runtimeSettings), { timeoutMs: MUTATION_RPC_TIMEOUT_MS, retry: false });
         } catch (err) {
           if (!/already|loaded|active/i.test(err.message || "")) throw err;
