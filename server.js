@@ -1,6 +1,7 @@
 "use strict";
 
 const http = require("node:http");
+const https = require("node:https");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -2714,26 +2715,61 @@ function ntfyPublishUrl(config, message = {}) {
   }
 }
 
+function postTextDirect(urlString, headers, body, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let url;
+    try {
+      url = new URL(urlString);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const transport = url.protocol === "https:" ? https : url.protocol === "http:" ? http : null;
+    if (!transport) {
+      reject(new Error(`Unsupported ntfy protocol: ${url.protocol}`));
+      return;
+    }
+
+    const bodyText = String(body || "");
+    const request = transport.request(url, {
+      method: "POST",
+      headers: {
+        ...headers,
+        "Content-Length": Buffer.byteLength(bodyText),
+      },
+      timeout: timeoutMs,
+    }, (response) => {
+      response.resume();
+      response.on("end", () => {
+        const statusCode = Number(response.statusCode || 0);
+        resolve({
+          ok: statusCode >= 200 && statusCode < 300,
+          status: statusCode,
+        });
+      });
+    });
+
+    request.on("timeout", () => {
+      request.destroy(new Error("ntfy request timed out"));
+    });
+    request.on("error", reject);
+    request.end(bodyText);
+  });
+}
+
 async function sendNtfyNotification(message = {}) {
   const config = notifyConfig();
   if (!config.enabled) return { sent: 0, skipped: true, reason: config.reason || "not-configured" };
-  if (typeof fetch !== "function") return { sent: 0, skipped: true, reason: "fetch-unavailable" };
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), NOTIFY_TIMEOUT_MS);
-  try {
-    const response = await fetch(ntfyPublishUrl(config, message), {
-      method: "POST",
-      headers: ntfyHeaders(config, message),
-      body: String(message.body || ""),
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      throw new Error(`ntfy returned ${response.status}`);
-    }
-    return { sent: 1, skipped: false };
-  } finally {
-    clearTimeout(timer);
+  const response = await postTextDirect(
+    ntfyPublishUrl(config, message),
+    ntfyHeaders(config, message),
+    String(message.body || ""),
+    NOTIFY_TIMEOUT_MS,
+  );
+  if (!response.ok) {
+    throw new Error(`ntfy returned ${response.status}`);
   }
+  return { sent: 1, skipped: false };
 }
 
 function serverRequestThreadId(request) {
@@ -6550,6 +6586,7 @@ module.exports = {
   ntfyHeaders,
   ntfyPublishUrl,
   ntfyTurnCompletedMessage,
+  sendNtfyNotification,
   publicServerRequest,
   runtimePaths: {
     authKeyFile: AUTH_KEY_FILE,

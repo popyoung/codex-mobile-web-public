@@ -757,6 +757,24 @@ cd C:\path\to\codex-mobile-web
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start-codex-desktop-shared.ps1
 ```
 
+如果 Codex Desktop 需要通过本机代理访问网络，但不希望长期污染用户级环境变量，可以使用代理 wrapper 启动：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start-codex-desktop-shared-proxy.ps1 -NoMuxKeepAlive
+```
+
+代理地址优先来自参数 `-ProxyUrl`，其次来自 `CODEX_MOBILE_PROXY_URL`，最后来自 `<repo>\.runtime\local-config.json`：
+
+```json
+{
+  "proxyUrl": "http://127.0.0.1:10809",
+  "proxyTestUrl": "https://api.openai.com/v1/models",
+  "setAllProxy": false
+}
+```
+
+wrapper 会先用该代理测试 `proxyTestUrl`；代理不可用时会在控制台等待。测试通过后，它会临时写入用户级 `HTTP_PROXY`、`HTTPS_PROXY` 和 `NO_PROXY`，启动 Desktop 后等待默认 60 秒，再恢复旧值或用 `reg delete HKCU\Environment /v <NAME> /f` 删除本次新增值。默认不设置 `ALL_PROXY`；只有传入 `-SetAllProxy`、设置 `CODEX_MOBILE_SET_ALL_PROXY=1` 或配置 `"setAllProxy": true` 时才设置。ntfy 发布逻辑使用直连 HTTP(S) 请求，并且 wrapper 会把本地地址和 ntfy host 加入 `NO_PROXY`。
+
 3. 启动或重连 Mobile Web。
 
 launcher 只为它启动的 Desktop 进程设置 `CODEX_CLI_PATH`。必要时，它会从 `codex-app-server-mux-shim.cs` 构建 `<repo>\.runtime\codex-app-server-mux.exe`，因为 Windows Codex Desktop 期望 `CODEX_CLI_PATH` 指向真实 `.exe`。

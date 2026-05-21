@@ -7,6 +7,7 @@ const { test } = require("node:test");
 
 const root = path.resolve(__dirname, "..");
 const desktopSharedPs1 = fs.readFileSync(path.join(root, "start-codex-desktop-shared.ps1"), "utf8");
+const desktopSharedProxyPs1 = fs.readFileSync(path.join(root, "start-codex-desktop-shared-proxy.ps1"), "utf8");
 const restartPs1 = fs.readFileSync(path.join(root, "restart-codex-mobile-shared-chain.ps1"), "utf8");
 
 test("desktop shared launcher keeps mux artifacts under runtime and can start local ntfy", () => {
@@ -17,6 +18,28 @@ test("desktop shared launcher keeps mux artifacts under runtime and can start lo
   assert.match(desktopSharedPs1, /CODEX_MOBILE_NTFY_URL/);
   assert.match(desktopSharedPs1, /Join-Path \$RuntimeRoot "ntfy\\start-ntfy-server\.ps1"/);
   assert.match(desktopSharedPs1, /Start-LocalNtfyIfConfigured -RuntimeRoot \$runtimeRoot/);
+});
+
+test("desktop proxy wrapper keeps the shared launcher unchanged and uses temporary user env", () => {
+  assert.doesNotMatch(desktopSharedPs1, /HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|Resolve-DesktopProxySettings/);
+  assert.match(desktopSharedProxyPs1, /start-codex-desktop-shared\.ps1/);
+  assert.match(desktopSharedProxyPs1, /\[string\]\$ProxyUrl/);
+  assert.match(desktopSharedProxyPs1, /Read-LocalRuntimeConfig/);
+  assert.match(desktopSharedProxyPs1, /Get-ConfigValue -Config \$config -Name "proxyUrl"/);
+  assert.match(desktopSharedProxyPs1, /Invoke-WebRequest -Uri \$TestUrl -Proxy \$ProxyUrl/);
+  assert.match(desktopSharedProxyPs1, /Proxy is not ready/);
+  assert.match(desktopSharedProxyPs1, /"HTTP_PROXY"/);
+  assert.match(desktopSharedProxyPs1, /"HTTPS_PROXY"/);
+  assert.match(desktopSharedProxyPs1, /if \(\$Settings\.SetAllProxy\)/);
+  assert.match(desktopSharedProxyPs1, /"NO_PROXY"/);
+  assert.match(desktopSharedProxyPs1, /reg\.exe add "HKCU\\Environment" \/v \$Name \/t REG_SZ \/d \$Value \/f/);
+  assert.match(desktopSharedProxyPs1, /reg\.exe delete "HKCU\\Environment" \/v \$Name \/f/);
+  assert.match(desktopSharedProxyPs1, /function Test-MuxEndpointReady/);
+  assert.match(desktopSharedProxyPs1, /Get-Content -LiteralPath \$EndpointFile -Raw \| ConvertFrom-Json/);
+  assert.match(desktopSharedProxyPs1, /Get-Process -Id \$pidValue -ErrorAction SilentlyContinue/);
+  assert.match(desktopSharedProxyPs1, /function Wait-MuxEndpointReady/);
+  assert.match(desktopSharedProxyPs1, /Wait-MuxEndpointReady -EndpointFile \$endpointFile -TimeoutSec \$ttl/);
+  assert.match(desktopSharedProxyPs1, /Restore-TemporaryProxyUserEnvironment -Snapshot \$proxySnapshot/);
 });
 
 test("shared-chain restart targets the runtime mux executable", () => {
