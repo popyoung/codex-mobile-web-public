@@ -773,7 +773,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start-codex-desktop-sh
 }
 ```
 
-wrapper 会先用该代理测试 `proxyTestUrl`；代理不可用时会在控制台等待。测试通过后，它会临时写入用户级 `HTTP_PROXY`、`HTTPS_PROXY` 和 `NO_PROXY`，启动 Desktop 后等待默认 60 秒，再恢复旧值或用 `reg delete HKCU\Environment /v <NAME> /f` 删除本次新增值。默认不设置 `ALL_PROXY`；只有传入 `-SetAllProxy`、设置 `CODEX_MOBILE_SET_ALL_PROXY=1` 或配置 `"setAllProxy": true` 时才设置。ntfy 发布逻辑使用直连 HTTP(S) 请求，并且 wrapper 会把本地地址和 ntfy host 加入 `NO_PROXY`。
+wrapper 会先用该代理测试 `proxyTestUrl`；代理不可用时会在控制台等待。测试通过后，它会临时写入用户级 `HTTP_PROXY`、`HTTPS_PROXY` 和 `NO_PROXY`，随后启动隐藏 worker 并由 worker 启动 Desktop，避免 Codex/mux 输出接到当前控制台。worker 会等待 mux endpoint 就绪或默认 60 秒超时，然后只删除本次写入且仍匹配的代理变量，例如 `reg delete HKCU\Environment /v HTTP_PROXY /f`。默认不设置 `ALL_PROXY`；只有传入 `-SetAllProxy`、设置 `CODEX_MOBILE_SET_ALL_PROXY=1` 或配置 `"setAllProxy": true` 时才设置。ntfy 发布逻辑使用直连 HTTP(S) 请求，并且 wrapper 会把本地地址和 ntfy host 加入 `NO_PROXY`。
+
+如果不使用计划任务，也可以让代理 wrapper 在 shared mux 就绪后直接启动 Mobile Web listener：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start-codex-desktop-shared-proxy.ps1 -NoMuxKeepAlive -ForceRestartMux -ProxyUrl "http://127.0.0.1:10809" -StartMobileWeb
+```
+
+`-StartMobileWeb` 会让隐藏 worker 在 mux endpoint 就绪后调用 `start-codex-mobile-web.ps1 -RequireSharedAppServer`，不会启动 standalone mux。
 
 3. 启动或重连 Mobile Web。
 

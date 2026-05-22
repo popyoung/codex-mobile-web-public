@@ -24,6 +24,7 @@ test("desktop proxy wrapper keeps the shared launcher unchanged and uses tempora
   assert.doesNotMatch(desktopSharedPs1, /HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|Resolve-DesktopProxySettings/);
   assert.match(desktopSharedProxyPs1, /start-codex-desktop-shared\.ps1/);
   assert.match(desktopSharedProxyPs1, /\[string\]\$ProxyUrl/);
+  assert.match(desktopSharedProxyPs1, /\[switch\]\$StartMobileWeb/);
   assert.match(desktopSharedProxyPs1, /Read-LocalRuntimeConfig/);
   assert.match(desktopSharedProxyPs1, /Get-ConfigValue -Config \$config -Name "proxyUrl"/);
   assert.match(desktopSharedProxyPs1, /Invoke-WebRequest -Uri \$TestUrl -Proxy \$ProxyUrl/);
@@ -33,13 +34,30 @@ test("desktop proxy wrapper keeps the shared launcher unchanged and uses tempora
   assert.match(desktopSharedProxyPs1, /if \(\$Settings\.SetAllProxy\)/);
   assert.match(desktopSharedProxyPs1, /"NO_PROXY"/);
   assert.match(desktopSharedProxyPs1, /reg\.exe add "HKCU\\Environment" \/v \$Name \/t REG_SZ \/d \$Value \/f/);
-  assert.match(desktopSharedProxyPs1, /reg\.exe delete "HKCU\\Environment" \/v \$Name \/f/);
+  assert.doesNotMatch(desktopSharedProxyPs1, /Restore-TemporaryProxyUserEnvironment/);
+  assert.match(desktopSharedProxyPs1, /\[string\]\$WorkerStateFile/);
+  assert.match(desktopSharedProxyPs1, /Invoke-SharedProxyWorker -StateFile \$WorkerStateFile/);
+  assert.match(desktopSharedProxyPs1, /Start-Process/);
+  assert.match(desktopSharedProxyPs1, /-FilePath "powershell\.exe"/);
+  assert.match(desktopSharedProxyPs1, /"-WorkerStateFile", \$stateFile/);
+  assert.match(desktopSharedProxyPs1, /-WindowStyle Hidden/);
+  assert.match(desktopSharedProxyPs1, /Codex Desktop shared launcher is running in a hidden worker/);
+  assert.match(desktopSharedProxyPs1, /Temporary proxy environment will be deleted by the hidden worker/);
+  assert.match(desktopSharedProxyPs1, /start-codex-mobile-web\.ps1/);
+  assert.match(desktopSharedProxyPs1, /& \$sharedLauncher @sharedArgs/);
   assert.match(desktopSharedProxyPs1, /function Test-MuxEndpointReady/);
   assert.match(desktopSharedProxyPs1, /Get-Content -LiteralPath \$EndpointFile -Raw \| ConvertFrom-Json/);
   assert.match(desktopSharedProxyPs1, /Get-Process -Id \$pidValue -ErrorAction SilentlyContinue/);
-  assert.match(desktopSharedProxyPs1, /function Wait-MuxEndpointReady/);
-  assert.match(desktopSharedProxyPs1, /Wait-MuxEndpointReady -EndpointFile \$endpointFile -TimeoutSec \$ttl/);
-  assert.match(desktopSharedProxyPs1, /Restore-TemporaryProxyUserEnvironment -Snapshot \$proxySnapshot/);
+  assert.match(desktopSharedProxyPs1, /reg\.exe delete "HKCU\\Environment" \/v \$Name \/f/);
+  assert.match(desktopSharedProxyPs1, /RequireSharedAppServer = \$true/);
+  assert.match(desktopSharedProxyPs1, /Start-MobileWebIfRequested/);
+  assert.ok(
+    desktopSharedProxyPs1.indexOf("Remove-Item -LiteralPath $StateFile") <
+      desktopSharedProxyPs1.indexOf("Start-MobileWebIfRequested -State $state"),
+  );
+  assert.match(desktopSharedProxyPs1, /if \(\$sharedLauncherSucceeded -and \$endpointReady\)/);
+  assert.match(desktopSharedProxyPs1, /Mobile Web will start in shared app-server mode after mux endpoint is ready/);
+  assert.doesNotMatch(desktopSharedProxyPs1, /EnsureStandaloneMux/);
 });
 
 test("shared-chain restart targets the runtime mux executable", () => {
