@@ -53,7 +53,7 @@ const clients = new Map();
 const pending = new Map();
 const serverRequests = new Map();
 const activeTurnsByThread = new Map();
-const pendingMobileTurnStarts = new Map();
+const pendingTurnStarts = new Map();
 const pendingSyntheticUserMessages = new Map();
 const emittedSyntheticUserMessages = new Map();
 const replayBuffer = [];
@@ -506,8 +506,8 @@ function scheduleTurnSteerUserMessage(request, internalId) {
   return scheduleSyntheticUserMessage(notification, internalId || request.client.id);
 }
 
-function rememberPendingMobileTurnStart(internalId, client, message) {
-  if (!internalId || !isMobileWebClient(client) || !message || message.method !== "turn/start") return;
+function rememberPendingTurnStart(internalId, client, message) {
+  if (!internalId || !client || !message || message.method !== "turn/start") return;
   const params = message.params || {};
   const threadId = params.threadId ? String(params.threadId) : "";
   if (!threadId || !Array.isArray(params.input) || !params.input.length) return;
@@ -518,11 +518,11 @@ function rememberPendingMobileTurnStart(internalId, client, message) {
     muxRequestId: internalId,
     receivedAt: Date.now(),
   };
-  pendingMobileTurnStarts.set(internalId, entry);
-  setTimeout(() => pendingMobileTurnStarts.delete(internalId), 120000).unref();
+  pendingTurnStarts.set(internalId, entry);
+  setTimeout(() => pendingTurnStarts.delete(internalId), 120000).unref();
 }
 
-function emitPendingMobileTurnStartUserMessage(message) {
+function emitPendingTurnStartUserMessage(message) {
   if (!message || message.method !== "turn/started") return;
   const params = message.params || {};
   const threadId = params.threadId ? String(params.threadId) : "";
@@ -530,13 +530,13 @@ function emitPendingMobileTurnStartUserMessage(message) {
   if (!threadId || !turnId) return;
 
   let selected = null;
-  for (const entry of pendingMobileTurnStarts.values()) {
+  for (const entry of pendingTurnStarts.values()) {
     if (entry.threadId !== threadId) continue;
     if (!selected || entry.receivedAt < selected.receivedAt) selected = entry;
   }
   if (!selected) return;
 
-  pendingMobileTurnStarts.delete(selected.internalId);
+  pendingTurnStarts.delete(selected.internalId);
   const notification = buildUserMessageNotification({
     threadId,
     turnId,
@@ -623,7 +623,7 @@ function handleClientLine(client, line) {
       params: message.params && typeof message.params === "object" ? cloneJson(message.params) : {},
     });
     message.id = internalId;
-    rememberPendingMobileTurnStart(internalId, client, message);
+    rememberPendingTurnStart(internalId, client, message);
   }
 
   try {
@@ -669,7 +669,7 @@ function handleChildLine(line) {
       return;
     }
     pending.delete(message.id);
-    if (message.error) pendingMobileTurnStarts.delete(String(message.id));
+    if (message.error) pendingTurnStarts.delete(String(message.id));
     if (request.method === "initialize") {
       if (message.error && /already initialized/i.test(message.error.message || "")) {
         message.result = initializeResult || { userAgent: "shared app-server (already initialized)" };
@@ -695,7 +695,7 @@ function handleChildLine(line) {
     trackTurnNotification(message);
     cacheReplayNotification(message);
     broadcastToClients(message);
-    emitPendingMobileTurnStartUserMessage(message);
+    emitPendingTurnStartUserMessage(message);
   }
 }
 

@@ -3152,11 +3152,34 @@ function rememberNtfyObservedTurn(params) {
   return meta;
 }
 
+function updateNtfyObservedTurn(params) {
+  const turnId = pushTurnId(params);
+  if (!turnId || !ntfyObservedTurns.has(turnId)) return null;
+  const meta = pushTurnMeta(params, ntfyObservedTurns.get(turnId) || null);
+  pruneNtfyObservedTurns();
+  ntfyObservedTurns.set(turnId, meta);
+  return meta;
+}
+
+function ntfyCompletionMetaFromObservedTurn(params, observedTurns = ntfyObservedTurns) {
+  const turnId = pushTurnId(params);
+  if (!turnId || !observedTurns || typeof observedTurns.get !== "function") return null;
+  const observed = observedTurns.get(turnId) || null;
+  return observed ? pushTurnMeta(params, observed) : null;
+}
+
+function logSkippedUnobservedNtfyCompletion(event, turnId) {
+  console.log(`[ntfy] ${event} skipped unobserved-turn turn=${shortIdentifier(turnId)}`);
+}
+
 function maybeSendNtfyTurnCompletedEvent(params) {
   const turnId = pushTurnId(params);
   if (!turnId || isOldPushTurnEvent(params, ["completedAt", "updatedAt"])) return false;
-  const observed = ntfyObservedTurns.get(turnId) || null;
-  const meta = pushTurnMeta(params, observed);
+  const meta = ntfyCompletionMetaFromObservedTurn(params);
+  if (!meta) {
+    logSkippedUnobservedNtfyCompletion("turn/completed", turnId);
+    return false;
+  }
   if (!meta.threadId) return false;
   meta.completedAt = meta.completedAt || Date.now();
   if (!shouldSendNtfyTurnCompleted(meta, { event: "turn/completed" })) return false;
@@ -3259,7 +3282,11 @@ function maybeSendFinalAgentMessageNtfy(method, params) {
   if (!isFinalAgentMessageCompletion(method, params)) return false;
   const turnId = pushTurnId(params);
   if (!turnId || isOldPushTurnEvent(params, ["completedAtMs", "completedAt", "updatedAt"])) return false;
-  const meta = pushTurnMeta(params, ntfyObservedTurns.get(turnId) || pushObservedTurns.get(turnId) || null);
+  const meta = ntfyCompletionMetaFromObservedTurn(params);
+  if (!meta) {
+    logSkippedUnobservedNtfyCompletion("item/completed", turnId);
+    return false;
+  }
   meta.completedAt = turnTimestampMs(params, "completedAtMs") || meta.completedAt || Date.now();
   if (!meta.threadId) return false;
   if (!shouldSendNtfyTurnCompleted(meta, { event: "item/completed" })) return false;
@@ -3290,7 +3317,7 @@ function maybeSendTurnCompletedPush(method, params) {
   }
   if (method === "item/completed") {
     if (!isOldPushTurnEvent(params, ["completedAtMs", "completedAt", "updatedAt"])) {
-      rememberNtfyObservedTurn(params);
+      updateNtfyObservedTurn(params);
     }
     return;
   }
@@ -6583,6 +6610,7 @@ module.exports = {
   notificationOpenPathForThread,
   notificationSpecificConversationTitle,
   isGenericNtfyTurnCompletedMessage,
+  ntfyCompletionMetaFromObservedTurn,
   ntfyHeaders,
   ntfyPublishUrl,
   ntfyTurnCompletedMessage,

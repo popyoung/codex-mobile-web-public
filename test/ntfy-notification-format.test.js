@@ -28,6 +28,7 @@ const {
   notificationOpenPathForThread,
   notificationSpecificConversationTitle,
   ntfyHeaders,
+  ntfyCompletionMetaFromObservedTurn,
   ntfyPublishUrl,
   ntfyTurnCompletedMessage,
   runtimePaths,
@@ -202,6 +203,35 @@ test("ntfy turn completion uses main-thread filtering", () => {
     threadId: "thread-main",
     agentRole: "explorer",
   }, options("main")), false);
+});
+
+test("ntfy completion requires a previously observed turn start", () => {
+  const completionParams = {
+    threadId: "thread-main",
+    turn: {
+      id: "turn-main",
+      completedAt: Date.UTC(2026, 4, 22, 10, 0, 0),
+    },
+  };
+
+  assert.equal(ntfyCompletionMetaFromObservedTurn(completionParams, new Map()), null);
+
+  const observed = new Map([[
+    "turn-main",
+    {
+      turnId: "turn-main",
+      threadId: "thread-main",
+      threadTitle: "真实会话标题",
+      observedAt: Date.UTC(2026, 4, 22, 9, 59, 0),
+      startedAt: Date.UTC(2026, 4, 22, 9, 59, 0),
+    },
+  ]]);
+  const meta = ntfyCompletionMetaFromObservedTurn(completionParams, observed);
+
+  assert.equal(meta.turnId, "turn-main");
+  assert.equal(meta.threadId, "thread-main");
+  assert.equal(meta.threadTitle, "真实会话标题");
+  assert.equal(meta.completedAt, Date.UTC(2026, 4, 22, 10, 0, 0));
 });
 
 test("generic ntfy turn completion fallback is detected as non-actionable", () => {
