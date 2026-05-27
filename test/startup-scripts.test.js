@@ -1,7 +1,9 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 
@@ -11,13 +13,74 @@ const desktopSharedProxyPs1 = fs.readFileSync(path.join(root, "start-codex-deskt
 const restartPs1 = fs.readFileSync(path.join(root, "restart-codex-mobile-shared-chain.ps1"), "utf8");
 
 test("desktop shared launcher keeps mux artifacts under runtime and can start local ntfy", () => {
+  assert.match(desktopSharedPs1, /\[string\]\$CodexBundledCliExe/);
   assert.match(desktopSharedPs1, /\[switch\]\$SkipNtfy/);
   assert.match(desktopSharedPs1, /Join-Path \$runtimeRoot "codex-app-server-mux\.exe"/);
+  assert.match(desktopSharedPs1, /function Sync-CodexBundledCli/);
+  assert.match(desktopSharedPs1, /Join-Path \$package\.InstallLocation "app\\resources\\codex\.exe"/);
+  assert.doesNotMatch(desktopSharedPs1, /\$RealCodexExe = "codex"/);
   assert.match(desktopSharedPs1, /function Test-LocalNtfyNotificationConfig/);
   assert.match(desktopSharedPs1, /CODEX_MOBILE_NOTIFY_CONFIG_FILE/);
   assert.match(desktopSharedPs1, /CODEX_MOBILE_NTFY_URL/);
   assert.match(desktopSharedPs1, /Join-Path \$RuntimeRoot "ntfy\\start-ntfy-server\.ps1"/);
   assert.match(desktopSharedPs1, /Start-LocalNtfyIfConfigured -RuntimeRoot \$runtimeRoot/);
+});
+
+test("desktop shared launcher syncs bundled CLI only when needed", () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "codex-shared-cli-"));
+  try {
+    const runtimeRoot = path.join(tempRoot, "runtime");
+    const desktopAppDir = path.join(tempRoot, "desktop", "app");
+    const resourcesDir = path.join(desktopAppDir, "resources");
+    fs.mkdirSync(resourcesDir, { recursive: true });
+
+    const desktopExe = path.join(desktopAppDir, "Codex.exe");
+    const bundledCli = path.join(resourcesDir, "codex.exe");
+    const muxCommand = path.join(tempRoot, "mux.ps1");
+    const muxScript = path.join(root, "codex-app-server-mux.js");
+    fs.writeFileSync(desktopExe, "desktop");
+    fs.writeFileSync(bundledCli, "bundled cli v1");
+    fs.writeFileSync(muxCommand, "# mux");
+
+    const runLauncher = () => spawnSync("powershell.exe", [
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      path.join(root, "start-codex-desktop-shared.ps1"),
+      "-PrintOnly",
+      "-CodexDesktopExe",
+      desktopExe,
+      "-CodexBundledCliExe",
+      bundledCli,
+      "-MuxCommand",
+      muxCommand,
+      "-MuxScript",
+      muxScript,
+    ], {
+      cwd: root,
+      env: { ...process.env, CODEX_MOBILE_RUNTIME_DIR: runtimeRoot },
+      encoding: "utf8",
+    });
+
+    const first = runLauncher();
+    assert.equal(first.status, 0, first.stderr || first.stdout);
+    const runtimeCli = path.join(runtimeRoot, "codex.exe");
+    assert.equal(fs.readFileSync(runtimeCli, "utf8"), "bundled cli v1");
+    assert.match(first.stdout, new RegExp(`CODEX_MUX_CODEX_EXE=${runtimeCli.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}`));
+
+    const firstMtime = fs.statSync(runtimeCli).mtimeMs;
+    const second = runLauncher();
+    assert.equal(second.status, 0, second.stderr || second.stdout);
+    assert.equal(fs.statSync(runtimeCli).mtimeMs, firstMtime);
+
+    fs.writeFileSync(bundledCli, "bundled cli v2 with a different size");
+    const third = runLauncher();
+    assert.equal(third.status, 0, third.stderr || third.stdout);
+    assert.equal(fs.readFileSync(runtimeCli, "utf8"), "bundled cli v2 with a different size");
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
 });
 
 test("desktop proxy wrapper keeps the shared launcher unchanged and uses temporary user env", () => {

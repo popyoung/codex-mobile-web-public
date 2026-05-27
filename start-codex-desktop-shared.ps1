@@ -1,5 +1,6 @@
 param(
     [string]$CodexDesktopExe = "",
+    [string]$CodexBundledCliExe = "",
     [string]$MuxCommand = "",
     [string]$MuxScript = "",
     [string]$RealCodexExe = "",
@@ -170,6 +171,79 @@ function Start-LocalNtfyIfConfigured {
     }
 }
 
+function Get-CodexDesktopPackagePaths {
+    $package = Get-AppxPackage -Name "OpenAI.Codex" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $package -or [string]::IsNullOrWhiteSpace($package.InstallLocation)) {
+        return $null
+    }
+
+    return [pscustomobject]@{
+        DesktopExe = Join-Path $package.InstallLocation "app\Codex.exe"
+        BundledCliExe = Join-Path $package.InstallLocation "app\resources\codex.exe"
+    }
+}
+
+function Get-CodexFileVersion {
+    param([string]$Path)
+
+    try {
+        $versionInfo = (Get-Item -LiteralPath $Path).VersionInfo
+        if (-not [string]::IsNullOrWhiteSpace($versionInfo.ProductVersion)) {
+            return [string]$versionInfo.ProductVersion
+        }
+        if (-not [string]::IsNullOrWhiteSpace($versionInfo.FileVersion)) {
+            return [string]$versionInfo.FileVersion
+        }
+    } catch {
+        return ""
+    }
+    return ""
+}
+
+function Test-SameCodexExecutable {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourcePath,
+        [Parameter(Mandatory = $true)][string]$DestinationPath
+    )
+
+    if (-not (Test-Path -LiteralPath $DestinationPath)) {
+        return $false
+    }
+
+    $source = Get-Item -LiteralPath $SourcePath
+    $destination = Get-Item -LiteralPath $DestinationPath
+    if ($source.Length -ne $destination.Length) {
+        return $false
+    }
+
+    $sourceVersion = Get-CodexFileVersion -Path $SourcePath
+    $destinationVersion = Get-CodexFileVersion -Path $DestinationPath
+    if (-not [string]::IsNullOrWhiteSpace($sourceVersion) -or -not [string]::IsNullOrWhiteSpace($destinationVersion)) {
+        return $sourceVersion -eq $destinationVersion
+    }
+
+    return $source.LastWriteTimeUtc -eq $destination.LastWriteTimeUtc
+}
+
+function Sync-CodexBundledCli {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourcePath,
+        [Parameter(Mandatory = $true)][string]$DestinationPath
+    )
+
+    if (-not (Test-Path -LiteralPath $SourcePath)) {
+        throw "Codex bundled CLI not found: $SourcePath"
+    }
+
+    if (Test-SameCodexExecutable -SourcePath $SourcePath -DestinationPath $DestinationPath) {
+        return $DestinationPath
+    }
+
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $DestinationPath) | Out-Null
+    Copy-Item -LiteralPath $SourcePath -Destination $DestinationPath -Force
+    return $DestinationPath
+}
+
 if ([string]::IsNullOrWhiteSpace($MuxScript)) {
     $MuxScript = Join-Path $scriptRoot "codex-app-server-mux.js"
 }
@@ -195,18 +269,6 @@ if (-not (Test-Path -LiteralPath $MuxCommand)) {
     throw "Mux command not found: $MuxCommand"
 }
 
-if ([string]::IsNullOrWhiteSpace($RealCodexExe)) {
-    if (Test-Path -LiteralPath $runtimeCodexExe) {
-        $RealCodexExe = $runtimeCodexExe
-    } else {
-        $RealCodexExe = "codex"
-    }
-}
-
-if (($RealCodexExe -match '[\\/]') -and -not (Test-Path -LiteralPath $RealCodexExe)) {
-    throw "Real Codex executable not found: $RealCodexExe"
-}
-
 $muxRuntimeDir = Join-Path $runtimeRoot "app-server-mux"
 $endpointFile = Join-Path $muxRuntimeDir "endpoint.json"
 if ($ForceRestartMux) {
@@ -229,18 +291,39 @@ if ($ForceRestartMux) {
     }
 }
 
-if ([string]::IsNullOrWhiteSpace($CodexDesktopExe)) {
-    $package = Get-AppxPackage -Name "OpenAI.Codex" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($package -and $package.InstallLocation) {
-        $candidate = Join-Path $package.InstallLocation "app\Codex.exe"
-        if (Test-Path -LiteralPath $candidate) {
-            $CodexDesktopExe = $candidate
-        }
-    }
+$packagePaths = $null
+if ([string]::IsNullOrWhiteSpace($CodexDesktopExe) -or [string]::IsNullOrWhiteSpace($CodexBundledCliExe)) {
+    $packagePaths = Get-CodexDesktopPackagePaths
+}
+
+if ([string]::IsNullOrWhiteSpace($CodexDesktopExe) -and $packagePaths -and (Test-Path -LiteralPath $packagePaths.DesktopExe)) {
+    $CodexDesktopExe = $packagePaths.DesktopExe
 }
 
 if ([string]::IsNullOrWhiteSpace($CodexDesktopExe) -or -not (Test-Path -LiteralPath $CodexDesktopExe)) {
     throw "Codex Desktop executable not found. Pass -CodexDesktopExe explicitly."
+}
+
+if ([string]::IsNullOrWhiteSpace($CodexBundledCliExe) -and $packagePaths -and (Test-Path -LiteralPath $packagePaths.BundledCliExe)) {
+    $CodexBundledCliExe = $packagePaths.BundledCliExe
+}
+
+if ([string]::IsNullOrWhiteSpace($CodexBundledCliExe)) {
+    $candidate = Join-Path (Split-Path -Parent $CodexDesktopExe) "resources\codex.exe"
+    if (Test-Path -LiteralPath $candidate) {
+        $CodexBundledCliExe = $candidate
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($RealCodexExe)) {
+    if ([string]::IsNullOrWhiteSpace($CodexBundledCliExe) -or -not (Test-Path -LiteralPath $CodexBundledCliExe)) {
+        throw "Codex bundled CLI not found. Pass -RealCodexExe explicitly, or install/start the Codex Desktop app once."
+    }
+    $RealCodexExe = Sync-CodexBundledCli -SourcePath $CodexBundledCliExe -DestinationPath $runtimeCodexExe
+}
+
+if (($RealCodexExe -match '[\\/]') -and -not (Test-Path -LiteralPath $RealCodexExe)) {
+    throw "Real Codex executable not found: $RealCodexExe"
 }
 
 $env:CODEX_CLI_PATH = $MuxCommand
