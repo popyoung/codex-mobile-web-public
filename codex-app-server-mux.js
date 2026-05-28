@@ -703,6 +703,10 @@ function startChild() {
   assertCommandAvailable(CODEX_EXE, "Codex executable");
   child = spawn(CODEX_EXE, CODEX_ARGS, {
     cwd: APP_ROOT,
+    env: {
+      ...process.env,
+      CODEX_CLI_PATH: CODEX_EXE,
+    },
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],
   });

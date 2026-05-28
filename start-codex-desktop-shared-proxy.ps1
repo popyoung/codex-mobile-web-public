@@ -251,39 +251,6 @@ function Wait-ProxyReady {
     }
 }
 
-function Set-UserEnvironmentValue {
-    param(
-        [string]$Name,
-        [string]$Value
-    )
-
-    $null = & reg.exe add "HKCU\Environment" /v $Name /t REG_SZ /d $Value /f
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to set user environment variable: $Name"
-    }
-}
-
-function Apply-TemporaryProxyUserEnvironment {
-    param([object]$Settings)
-
-    $variables = @(
-        [pscustomobject]@{ Name = "HTTP_PROXY"; Value = $Settings.Url },
-        [pscustomobject]@{ Name = "HTTPS_PROXY"; Value = $Settings.Url }
-    )
-    if ($Settings.SetAllProxy) {
-        $variables += [pscustomobject]@{ Name = "ALL_PROXY"; Value = $Settings.Url }
-    }
-
-    $variables += [pscustomobject]@{ Name = "NO_PROXY"; Value = $Settings.NoProxy }
-
-    foreach ($variable in $variables) {
-        Set-Item -Path "Env:\$($variable.Name)" -Value ([string]$variable.Value)
-        Set-UserEnvironmentValue -Name $variable.Name -Value ([string]$variable.Value)
-    }
-
-    return $variables
-}
-
 function SharedLauncherArguments {
     $arguments = @{}
     if (-not [string]::IsNullOrWhiteSpace($CodexDesktopExe)) { $arguments.CodexDesktopExe = $CodexDesktopExe }
@@ -380,48 +347,6 @@ function Wait-MuxEndpointReady {
     return $false
 }
 
-function Get-UserEnvironmentValue {
-    param([string]$Name)
-
-    $property = Get-ItemProperty -Path "HKCU:\Environment" -Name $Name -ErrorAction SilentlyContinue
-    if ($property -and $property.PSObject.Properties[$Name]) {
-        return [string]$property.$Name
-    }
-    return $null
-}
-
-function Remove-UserEnvironmentValueIfMatches {
-    param(
-        [string]$Name,
-        [string]$ExpectedValue
-    )
-
-    $currentValue = Get-UserEnvironmentValue -Name $Name
-    if ($null -eq $currentValue) {
-        return
-    }
-    if ($currentValue -ne $ExpectedValue) {
-        Write-Warning "Skipping proxy env cleanup for $Name because it changed after launch."
-        return
-    }
-
-    $null = & reg.exe delete "HKCU\Environment" /v $Name /f
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning "Failed to delete user environment variable: $Name"
-    }
-}
-
-function Clear-ProxyEnvironmentFromState {
-    param([object]$State)
-
-    foreach ($variable in @($State.variables)) {
-        if (-not $variable) {
-            continue
-        }
-        Remove-UserEnvironmentValueIfMatches -Name ([string]$variable.name) -ExpectedValue ([string]$variable.value)
-    }
-}
-
 function Start-MobileWebIfRequested {
     param([object]$State)
 
@@ -469,7 +394,6 @@ function Invoke-SharedProxyWorker {
     } finally {
         if ($state) {
             $endpointReady = Wait-MuxEndpointReady -EndpointFile ([string]$state.endpointFile) -TimeoutSec ([int]$state.timeoutSec)
-            Clear-ProxyEnvironmentFromState -State $state
             Remove-Item -LiteralPath $StateFile -Force -ErrorAction SilentlyContinue
 
             if ($sharedLauncherSucceeded -and $endpointReady) {
@@ -490,7 +414,6 @@ function Start-SharedProxyWorker {
         [hashtable]$SharedArgs,
         [string]$EndpointFile,
         [int]$TimeoutSec,
-        [object[]]$Variables,
         [bool]$StartMobileWeb,
         [string]$MobileWebLauncher,
         [string]$HostAddress,
@@ -505,12 +428,6 @@ function Start-SharedProxyWorker {
         sharedArguments = @(Convert-SharedArgumentsForState -Arguments $SharedArgs)
         endpointFile = $EndpointFile
         timeoutSec = [Math]::Max(1, $TimeoutSec)
-        variables = @($Variables | ForEach-Object {
-            [pscustomobject]@{
-                name = [string]$_.Name
-                value = [string]$_.Value
-            }
-        })
         startMobileWeb = [bool]$StartMobileWeb
         mobileWebLauncher = $MobileWebLauncher
         hostAddress = $HostAddress
@@ -557,18 +474,17 @@ $proxySettings = Resolve-DesktopProxySettings `
 $muxRuntimeDir = Join-Path $runtimeRoot "app-server-mux"
 $endpointFile = if ($env:CODEX_MUX_ENDPOINT_FILE) { $env:CODEX_MUX_ENDPOINT_FILE } else { Join-Path $muxRuntimeDir "endpoint.json" }
 
-$appliedVariables = @()
 if ($proxySettings.Enabled) {
     Write-Host "Waiting for proxy: $($proxySettings.Url)"
     Wait-ProxyReady -ProxyUrl $proxySettings.Url -TestUrl $proxySettings.TestUrl
-    Write-Host "Temporarily setting user proxy environment for Codex Desktop."
-    $appliedVariables = Apply-TemporaryProxyUserEnvironment -Settings $proxySettings
-    Write-Host "  HTTP_PROXY=$($proxySettings.Url)"
-    Write-Host "  HTTPS_PROXY=$($proxySettings.Url)"
-    if ($proxySettings.SetAllProxy) {
-        Write-Host "  ALL_PROXY=$($proxySettings.Url)"
+    Write-Host "Passing proxy only to the shared mux app-server child."
+    $sharedArgs.MuxProxyUrl = $proxySettings.Url
+    if (-not [string]::IsNullOrWhiteSpace($proxySettings.NoProxy)) {
+        $sharedArgs.MuxNoProxy = $proxySettings.NoProxy
     }
-    Write-Host "  NO_PROXY=$env:NO_PROXY"
+    if ($proxySettings.SetAllProxy) {
+        $sharedArgs.MuxSetAllProxy = $true
+    }
 }
 
 Start-SharedProxyWorker `
@@ -577,7 +493,6 @@ Start-SharedProxyWorker `
     -SharedArgs $sharedArgs `
     -EndpointFile $endpointFile `
     -TimeoutSec $ProxyEnvTtlSec `
-    -Variables $appliedVariables `
     -StartMobileWeb ([bool]$StartMobileWeb) `
     -MobileWebLauncher $mobileWebLauncher `
     -HostAddress $HostAddress `
@@ -587,7 +502,7 @@ Start-SharedProxyWorker `
 
 Write-Host "Codex Desktop shared launcher is running in a hidden worker."
 if ($proxySettings.Enabled) {
-    Write-Host "Temporary proxy environment will be deleted by the hidden worker."
+    Write-Host "Proxy environment is scoped to the mux app-server child."
 }
 if ($StartMobileWeb) {
     Write-Host "Mobile Web will start in shared app-server mode after mux endpoint is ready."

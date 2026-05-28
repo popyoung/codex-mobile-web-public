@@ -6,6 +6,8 @@ using System.Text;
 
 internal static class Program
 {
+    private const string REAL_CODEX_PATH_FILE = "codex-app-server-mux.real-codex-path";
+    private const string PROXY_ENV_FILE = "codex-app-server-mux.proxy-env";
     private const int STARTF_USESTDHANDLES = 0x00000100;
     private const int STD_INPUT_HANDLE = -10;
     private const int STD_OUTPUT_HANDLE = -11;
@@ -93,6 +95,20 @@ internal static class Program
 
         try
         {
+            if (!ShouldRunMux(args))
+            {
+                string realCodexPath = ResolveRealCodexPath();
+                if (!IsUsableFile(realCodexPath))
+                {
+                    Console.Error.WriteLine("codex-app-server-mux-shim: real Codex CLI not found; set CODEX_MUX_CODEX_EXE");
+                    return 1;
+                }
+
+                return RunExecutable(realCodexPath, args);
+            }
+
+            ApplyMuxChildEnvironmentFromSidecars();
+
             string scriptPath = ResolveMuxScriptPath();
             if (!File.Exists(scriptPath))
             {
@@ -116,6 +132,117 @@ internal static class Program
         }
     }
 
+    private static bool ShouldRunMux(string[] args)
+    {
+        if (args.Length == 0)
+        {
+            return true;
+        }
+
+        if (!string.Equals(args[0], "app-server", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return !UsesStdioListen(args);
+    }
+
+    private static bool UsesStdioListen(string[] args)
+    {
+        for (int i = 1; i < args.Length; i++)
+        {
+            if (string.Equals(args[i], "--listen", StringComparison.OrdinalIgnoreCase))
+            {
+                return i + 1 < args.Length && string.Equals(args[i + 1], "stdio://", StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (args[i].StartsWith("--listen=", StringComparison.OrdinalIgnoreCase))
+            {
+                string value = args[i].Substring("--listen=".Length);
+                return string.Equals(value, "stdio://", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        return false;
+    }
+
+    private static string ResolveRealCodexPath()
+    {
+        string exePath = Process.GetCurrentProcess().MainModule.FileName;
+        string exeDir = Path.GetDirectoryName(exePath);
+        string sidecarPath = Path.Combine(exeDir ?? Environment.CurrentDirectory, REAL_CODEX_PATH_FILE);
+        if (File.Exists(sidecarPath))
+        {
+            string value = File.ReadAllText(sidecarPath, Encoding.UTF8).Trim();
+            if (IsUsableFile(value))
+            {
+                return Path.GetFullPath(Environment.ExpandEnvironmentVariables(value));
+            }
+        }
+
+        string explicitPath = Environment.GetEnvironmentVariable("CODEX_MUX_CODEX_EXE");
+        if (IsUsableFile(explicitPath))
+        {
+            return Path.GetFullPath(Environment.ExpandEnvironmentVariables(explicitPath));
+        }
+
+        return null;
+    }
+
+    private static void ApplyMuxChildEnvironmentFromSidecars()
+    {
+        string realCodexPath = ResolveRealCodexPath();
+        if (IsUsableFile(realCodexPath))
+        {
+            Environment.SetEnvironmentVariable(
+                "CODEX_MUX_CODEX_EXE",
+                Path.GetFullPath(Environment.ExpandEnvironmentVariables(realCodexPath)),
+                EnvironmentVariableTarget.Process);
+        }
+
+        ApplyProxyEnvironmentFromSidecar();
+    }
+
+    private static void ApplyProxyEnvironmentFromSidecar()
+    {
+        string exePath = Process.GetCurrentProcess().MainModule.FileName;
+        string exeDir = Path.GetDirectoryName(exePath);
+        string sidecarPath = Path.Combine(exeDir ?? Environment.CurrentDirectory, PROXY_ENV_FILE);
+        if (!File.Exists(sidecarPath))
+        {
+            return;
+        }
+
+        foreach (string rawLine in File.ReadAllLines(sidecarPath, Encoding.UTF8))
+        {
+            string line = rawLine.Trim();
+            if (line.Length == 0 || line.StartsWith("#", StringComparison.Ordinal))
+            {
+                continue;
+            }
+            int separator = line.IndexOf('=');
+            if (separator <= 0)
+            {
+                continue;
+            }
+
+            string name = line.Substring(0, separator).Trim();
+            string value = line.Substring(separator + 1);
+            if (IsAllowedProxyEnvironmentName(name))
+            {
+                Environment.SetEnvironmentVariable(name, value, EnvironmentVariableTarget.Process);
+            }
+        }
+    }
+
+    private static bool IsAllowedProxyEnvironmentName(string name)
+    {
+        return string.Equals(name, "HTTP_PROXY", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "HTTPS_PROXY", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "ALL_PROXY", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "NO_PROXY", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static string ResolveMuxScriptPath()
     {
         string explicitPath = Environment.GetEnvironmentVariable("CODEX_MUX_SCRIPT_PATH");
@@ -126,7 +253,13 @@ internal static class Program
 
         string exePath = Process.GetCurrentProcess().MainModule.FileName;
         string exeDir = Path.GetDirectoryName(exePath);
-        return Path.Combine(exeDir ?? Environment.CurrentDirectory, "codex-app-server-mux.js");
+        string sameDirectory = Path.Combine(exeDir ?? Environment.CurrentDirectory, "codex-app-server-mux.js");
+        if (File.Exists(sameDirectory))
+        {
+            return sameDirectory;
+        }
+
+        return Path.GetFullPath(Path.Combine(exeDir ?? Environment.CurrentDirectory, "..", "codex-app-server-mux.js"));
     }
 
     private static string ResolveNodePath()
@@ -181,6 +314,19 @@ internal static class Program
 
     private static int RunChild(string nodePath, string scriptPath, string[] args)
     {
+        string[] childArgs = new string[args.Length + 1];
+        childArgs[0] = scriptPath;
+        Array.Copy(args, 0, childArgs, 1, args.Length);
+        return RunProcess(nodePath, childArgs, Path.GetDirectoryName(scriptPath) ?? Environment.CurrentDirectory);
+    }
+
+    private static int RunExecutable(string exePath, string[] args)
+    {
+        return RunProcess(exePath, args, Path.GetDirectoryName(exePath) ?? Environment.CurrentDirectory);
+    }
+
+    private static int RunProcess(string executablePath, string[] args, string workingDirectory)
+    {
         IntPtr stdin = DuplicateForInheritance(GetStdHandle(STD_INPUT_HANDLE));
         IntPtr stdout = DuplicateForInheritance(GetStdHandle(STD_OUTPUT_HANDLE));
         IntPtr stderr = DuplicateForInheritance(GetStdHandle(STD_ERROR_HANDLE));
@@ -196,10 +342,9 @@ internal static class Program
             startupInfo.hStdOutput = stdout;
             startupInfo.hStdError = stderr;
 
-            string command = BuildCommandLine(nodePath, scriptPath, args);
-            string workingDirectory = Path.GetDirectoryName(scriptPath) ?? Environment.CurrentDirectory;
+            string command = BuildCommandLine(executablePath, args);
             bool ok = CreateProcessW(
-                nodePath,
+                executablePath,
                 new StringBuilder(command),
                 IntPtr.Zero,
                 IntPtr.Zero,
@@ -213,7 +358,7 @@ internal static class Program
             if (!ok)
             {
                 int error = Marshal.GetLastWin32Error();
-                Console.Error.WriteLine("codex-app-server-mux-shim: failed to start node.exe, Win32 error " + error);
+                Console.Error.WriteLine("codex-app-server-mux-shim: failed to start child process, Win32 error " + error);
                 return 1;
             }
 
@@ -273,12 +418,10 @@ internal static class Program
         }
     }
 
-    private static string BuildCommandLine(string nodePath, string scriptPath, string[] args)
+    private static string BuildCommandLine(string executablePath, string[] args)
     {
         StringBuilder builder = new StringBuilder();
-        builder.Append(QuoteArg(nodePath));
-        builder.Append(' ');
-        builder.Append(QuoteArg(scriptPath));
+        builder.Append(QuoteArg(executablePath));
         foreach (string arg in args)
         {
             builder.Append(' ');

@@ -95,6 +95,7 @@ test("mux forwards server requests and returns client responses with the origina
       CODEX_MUX_PORT: "0",
       CODEX_MUX_CODEX_EXE: process.execPath,
       CODEX_MUX_CODEX_ARGS: mockCodexPath,
+      CODEX_CLI_PATH: path.join(tempRoot, "bad-mux.exe"),
       CODEX_MUX_LOG_FILE: logFile,
       CODEX_MUX_ENDPOINT_FILE: endpointFile,
     },
@@ -125,7 +126,8 @@ test("mux forwards server requests and returns client responses with the origina
     params: { clientInfo: { name: "codex-mobile-web", title: "Codex Mobile Web" } },
   });
 
-  await waitFor(() => messages.find((message) => message.id === "init-1"));
+  const initResponse = await waitFor(() => messages.find((message) => message.id === "init-1"));
+  assert.equal(initResponse.result.codexCliPathEnv, process.execPath);
   const approval = await waitFor(() => messages.find((message) => message.method === "item/commandExecution/requestApproval"));
   assert.equal(approval.id, 0);
   assert.equal(approval.params.command, "echo hello");

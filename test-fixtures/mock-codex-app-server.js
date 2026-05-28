@@ -15,7 +15,10 @@ function handle(message) {
     send({
       jsonrpc: "2.0",
       id: message.id,
-      result: { userAgent: "mock-codex-app-server" },
+      result: {
+        userAgent: "mock-codex-app-server",
+        codexCliPathEnv: process.env.CODEX_CLI_PATH || "",
+      },
     });
     if (!emittedApproval) {
       emittedApproval = true;

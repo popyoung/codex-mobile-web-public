@@ -1,9 +1,13 @@
 param(
     [string]$CodexDesktopExe = "",
     [string]$CodexBundledCliExe = "",
+    [string]$CodexSandboxSetupExe = "",
     [string]$MuxCommand = "",
     [string]$MuxScript = "",
     [string]$RealCodexExe = "",
+    [string]$MuxProxyUrl = "",
+    [string]$MuxNoProxy = "",
+    [switch]$MuxSetAllProxy,
     [switch]$ForceRestartMux,
     [switch]$NoMuxKeepAlive,
     [switch]$SkipNtfy,
@@ -14,7 +18,8 @@ $ErrorActionPreference = "Stop"
 
 $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $runtimeRoot = if ($env:CODEX_MOBILE_RUNTIME_DIR) { $env:CODEX_MOBILE_RUNTIME_DIR } else { Join-Path $scriptRoot ".runtime" }
-$runtimeCodexExe = Join-Path $runtimeRoot "codex.exe"
+$runtimeCodexBin = Join-Path $runtimeRoot "codex-bin"
+$runtimeCodexExe = Join-Path $runtimeCodexBin "codex.exe"
 New-Item -ItemType Directory -Force -Path $runtimeRoot | Out-Null
 
 function Find-CSharpCompiler {
@@ -200,7 +205,7 @@ function Get-CodexFileVersion {
     return ""
 }
 
-function Test-SameCodexExecutable {
+function Test-SameFile {
     param(
         [Parameter(Mandatory = $true)][string]$SourcePath,
         [Parameter(Mandatory = $true)][string]$DestinationPath
@@ -225,23 +230,182 @@ function Test-SameCodexExecutable {
     return $source.LastWriteTimeUtc -eq $destination.LastWriteTimeUtc
 }
 
-function Sync-CodexBundledCli {
+function Test-CodexCliRuntime {
+    param([string]$CodexExe)
+
+    if ([string]::IsNullOrWhiteSpace($CodexExe) -or -not (Test-Path -LiteralPath $CodexExe)) {
+        return $false
+    }
+
+    $directory = Split-Path -Parent $CodexExe
+    foreach ($required in @("codex-command-runner.exe", "codex-windows-sandbox-setup.exe")) {
+        if (-not (Test-Path -LiteralPath (Join-Path $directory $required))) {
+            return $false
+        }
+    }
+
+    return $true
+}
+
+function Test-SandboxSetupLaunchBlocked {
+    param([string]$SetupPath)
+
+    if ([string]::IsNullOrWhiteSpace($SetupPath) -or -not (Test-Path -LiteralPath $SetupPath)) {
+        return $false
+    }
+
+    $process = $null
+    try {
+        $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+        $startInfo.FileName = $SetupPath
+        $startInfo.UseShellExecute = $false
+        $startInfo.CreateNoWindow = $true
+        $startInfo.RedirectStandardOutput = $true
+        $startInfo.RedirectStandardError = $true
+        $process = [System.Diagnostics.Process]::Start($startInfo)
+        if ($process -and -not $process.WaitForExit(2000)) {
+            $process.Kill()
+        }
+        return $false
+    } catch [System.ComponentModel.Win32Exception] {
+        return ($_.Exception.NativeErrorCode -eq 5 -or $_.Exception.NativeErrorCode -eq 740)
+    } catch {
+        return $false
+    } finally {
+        if ($process) {
+            $process.Dispose()
+        }
+    }
+}
+
+function Resolve-CodexSandboxSetupPath {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceDirectory,
+        [string]$ExplicitSandboxSetupPath
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitSandboxSetupPath)) {
+        if (-not (Test-Path -LiteralPath $ExplicitSandboxSetupPath)) {
+            throw "Codex sandbox setup helper not found: $ExplicitSandboxSetupPath"
+        }
+        return $ExplicitSandboxSetupPath
+    }
+
+    $bundledSetup = Join-Path $SourceDirectory "codex-windows-sandbox-setup.exe"
+    if (-not (Test-Path -LiteralPath $bundledSetup)) {
+        throw "Codex sandbox setup helper not found: $bundledSetup"
+    }
+
+    if (-not (Test-SandboxSetupLaunchBlocked -SetupPath $bundledSetup)) {
+        return $bundledSetup
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $localSetup = Join-Path $env:LOCALAPPDATA "OpenAI\Codex\bin\codex-windows-sandbox-setup.exe"
+        if ((Test-Path -LiteralPath $localSetup) -and -not (Test-SandboxSetupLaunchBlocked -SetupPath $localSetup)) {
+            Write-Host "Using non-elevating Codex sandbox setup helper: $localSetup"
+            return $localSetup
+        }
+    }
+
+    Write-Warning "Bundled Codex sandbox setup helper may require package context or elevation; using it because no non-elevating helper was found."
+    return $bundledSetup
+}
+
+function Sync-CodexCliRuntime {
     param(
         [Parameter(Mandatory = $true)][string]$SourcePath,
-        [Parameter(Mandatory = $true)][string]$DestinationPath
+        [Parameter(Mandatory = $true)][string]$DestinationDirectory,
+        [string]$SandboxSetupPath
     )
 
     if (-not (Test-Path -LiteralPath $SourcePath)) {
         throw "Codex bundled CLI not found: $SourcePath"
     }
 
-    if (Test-SameCodexExecutable -SourcePath $SourcePath -DestinationPath $DestinationPath) {
-        return $DestinationPath
+    if (-not (Test-CodexCliRuntime -CodexExe $SourcePath)) {
+        throw "Codex bundled CLI runtime is incomplete: $SourcePath"
     }
 
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $DestinationPath) | Out-Null
-    Copy-Item -LiteralPath $SourcePath -Destination $DestinationPath -Force
-    return $DestinationPath
+    $sourceDirectory = Split-Path -Parent $SourcePath
+    New-Item -ItemType Directory -Force -Path $DestinationDirectory | Out-Null
+
+    $files = @(
+        "codex.exe",
+        "codex-command-runner.exe",
+        "node.exe",
+        "node_repl.exe",
+        "rg.exe"
+    )
+    foreach ($file in $files) {
+        $sourceFile = Join-Path $sourceDirectory $file
+        if (-not (Test-Path -LiteralPath $sourceFile)) {
+            continue
+        }
+        $destinationFile = Join-Path $DestinationDirectory $file
+        if (-not (Test-SameFile -SourcePath $sourceFile -DestinationPath $destinationFile)) {
+            Copy-Item -LiteralPath $sourceFile -Destination $destinationFile -Force
+        }
+    }
+
+    $resolvedSandboxSetup = Resolve-CodexSandboxSetupPath -SourceDirectory $sourceDirectory -ExplicitSandboxSetupPath $SandboxSetupPath
+    $sandboxSetupDestination = Join-Path $DestinationDirectory "codex-windows-sandbox-setup.exe"
+    if (-not (Test-SameFile -SourcePath $resolvedSandboxSetup -DestinationPath $sandboxSetupDestination)) {
+        Copy-Item -LiteralPath $resolvedSandboxSetup -Destination $sandboxSetupDestination -Force
+    }
+
+    return (Join-Path $DestinationDirectory "codex.exe")
+}
+
+function Write-MuxRealCodexPathFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$MuxCommand,
+        [Parameter(Mandatory = $true)][string]$RealCodexExe
+    )
+
+    if ([System.IO.Path]::GetExtension($MuxCommand).ToLowerInvariant() -ne ".exe") {
+        return
+    }
+
+    $sidecar = Join-Path (Split-Path -Parent $MuxCommand) "codex-app-server-mux.real-codex-path"
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $sidecar) | Out-Null
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($sidecar, $RealCodexExe, $utf8NoBom)
+}
+
+function Write-MuxProxyEnvironmentFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$MuxCommand,
+        [string]$ProxyUrl,
+        [string]$NoProxy,
+        [switch]$SetAllProxy
+    )
+
+    if ([System.IO.Path]::GetExtension($MuxCommand).ToLowerInvariant() -ne ".exe") {
+        return
+    }
+
+    $sidecar = Join-Path (Split-Path -Parent $MuxCommand) "codex-app-server-mux.proxy-env"
+    $entries = @()
+    if (-not [string]::IsNullOrWhiteSpace($ProxyUrl)) {
+        $entries += "HTTP_PROXY=$ProxyUrl"
+        $entries += "HTTPS_PROXY=$ProxyUrl"
+        if ($SetAllProxy) {
+            $entries += "ALL_PROXY=$ProxyUrl"
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($NoProxy)) {
+        $entries += "NO_PROXY=$NoProxy"
+    }
+
+    if ($entries.Count -eq 0) {
+        Remove-Item -LiteralPath $sidecar -Force -ErrorAction SilentlyContinue
+        return
+    }
+
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $sidecar) | Out-Null
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllLines($sidecar, $entries, $utf8NoBom)
 }
 
 if ([string]::IsNullOrWhiteSpace($MuxScript)) {
@@ -259,14 +423,6 @@ if ([string]::IsNullOrWhiteSpace($MuxCommand)) {
 $muxExtension = [System.IO.Path]::GetExtension($MuxCommand).ToLowerInvariant()
 if ($muxExtension -eq ".cmd" -or $muxExtension -eq ".bat") {
     throw "Codex Desktop requires CODEX_CLI_PATH to be a real .exe; use codex-app-server-mux.exe instead of $muxExtension."
-}
-
-if ($muxExtension -eq ".exe") {
-    Ensure-MuxShim -SourcePath (Join-Path $scriptRoot "codex-app-server-mux-shim.cs") -OutputPath $MuxCommand
-}
-
-if (-not (Test-Path -LiteralPath $MuxCommand)) {
-    throw "Mux command not found: $MuxCommand"
 }
 
 $muxRuntimeDir = Join-Path $runtimeRoot "app-server-mux"
@@ -289,6 +445,14 @@ if ($ForceRestartMux) {
         }
         Remove-Item -LiteralPath $endpointFile -Force -ErrorAction SilentlyContinue
     }
+}
+
+if ($muxExtension -eq ".exe") {
+    Ensure-MuxShim -SourcePath (Join-Path $scriptRoot "codex-app-server-mux-shim.cs") -OutputPath $MuxCommand
+}
+
+if (-not (Test-Path -LiteralPath $MuxCommand)) {
+    throw "Mux command not found: $MuxCommand"
 }
 
 $packagePaths = $null
@@ -317,15 +481,17 @@ if ([string]::IsNullOrWhiteSpace($CodexBundledCliExe)) {
 
 if ([string]::IsNullOrWhiteSpace($RealCodexExe)) {
     if ([string]::IsNullOrWhiteSpace($CodexBundledCliExe) -or -not (Test-Path -LiteralPath $CodexBundledCliExe)) {
-        throw "Codex bundled CLI not found. Pass -RealCodexExe explicitly, or install/start the Codex Desktop app once."
+        throw "Codex CLI runtime not found. Pass -RealCodexExe explicitly, or install/start the Codex Desktop app once."
     }
-    $RealCodexExe = Sync-CodexBundledCli -SourcePath $CodexBundledCliExe -DestinationPath $runtimeCodexExe
+    $RealCodexExe = Sync-CodexCliRuntime -SourcePath $CodexBundledCliExe -DestinationDirectory $runtimeCodexBin -SandboxSetupPath $CodexSandboxSetupExe
 }
 
 if (($RealCodexExe -match '[\\/]') -and -not (Test-Path -LiteralPath $RealCodexExe)) {
     throw "Real Codex executable not found: $RealCodexExe"
 }
 
+Write-MuxRealCodexPathFile -MuxCommand $MuxCommand -RealCodexExe $RealCodexExe
+Write-MuxProxyEnvironmentFile -MuxCommand $MuxCommand -ProxyUrl $MuxProxyUrl -NoProxy $MuxNoProxy -SetAllProxy:$MuxSetAllProxy
 $env:CODEX_CLI_PATH = $MuxCommand
 $env:CODEX_MUX_SCRIPT_PATH = $MuxScript
 $env:CODEX_MUX_CODEX_EXE = $RealCodexExe
