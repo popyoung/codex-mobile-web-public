@@ -12,6 +12,8 @@ process.env.CODEX_MOBILE_DISABLE_AUTH = "1";
 
 const {
   approvalResponsePayload,
+  appServerEndpointChanged,
+  appServerEndpointSignature,
   publicServerRequest,
   serverRequestResponsePayload,
 } = require("../server");
@@ -79,6 +81,25 @@ function threadUserMessages(messages, threadId, turnId = "") {
     && message.params.item
     && message.params.item.type === "userMessage");
 }
+
+test("shared app-server endpoint comparison detects mux restarts", () => {
+  const first = {
+    protocol: "jsonl-tcp",
+    host: "127.0.0.1",
+    port: 64825,
+    pid: 5256,
+    startedAt: "2026-06-03T02:56:15.984Z",
+  };
+  const same = Object.assign({}, first);
+  const changedPort = Object.assign({}, first, { port: 64826 });
+  const changedPid = Object.assign({}, first, { pid: 7780 });
+
+  assert.equal(appServerEndpointChanged(first, same), false);
+  assert.equal(appServerEndpointChanged(first, changedPort), true);
+  assert.equal(appServerEndpointChanged(first, changedPid), true);
+  assert.equal(appServerEndpointChanged(null, changedPid), false);
+  assert.match(appServerEndpointSignature(first), /^jsonl-tcp\|127\.0\.0\.1\|64825\|5256\|/);
+});
 
 test("mux forwards server requests and returns client responses with the original id", async (t) => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "codex-mobile-protocol-"));

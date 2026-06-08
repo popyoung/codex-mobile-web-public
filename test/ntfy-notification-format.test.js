@@ -173,7 +173,30 @@ test("notification conversation titles reject identifiers and placeholders", () 
   assert.equal(notificationSpecificConversationTitle("019e353d-6bb3-79b3-9112-7c9e27b19578"), "");
   assert.equal(notificationSpecificConversationTitle("019e353d...9578"), "");
   assert.equal(notificationSpecificConversationTitle("Codex Mobile Web"), "");
+  assert.equal(notificationSpecificConversationTitle("# \u538b\u7f29\u7eed\u63a5\u542f\u52a8\u4e0a\u4e0b\u6587"), "");
+  assert.equal(notificationSpecificConversationTitle("\u538b\u7f29\u7eed\u63a5\u542f\u52a8\u4e0a\u4e0b\u6587: thread-main"), "");
+  assert.equal(notificationSpecificConversationTitle("\u8c03\u8bd5QMT\u7b56\u7565"), "\u8c03\u8bd5QMT\u7b56\u7565");
   assert.equal(notificationSpecificConversationTitle("真实会话标题"), "真实会话标题");
+});
+
+test("turn completion title skips continuation bootstrap context titles", async () => {
+  const message = await ntfyTurnCompletedMessage({
+    threadId: "thread-main",
+    turnId: "turn-main",
+    threadTitle: "# \u538b\u7f29\u7eed\u63a5\u542f\u52a8\u4e0a\u4e0b\u6587",
+  }, {
+    params: {
+      thread: {
+        id: "thread-main",
+        name: "\u8c03\u8bd5QMT\u7b56\u7565",
+      },
+    },
+    replyPreview: "\u5df2\u5b8c\u6210\u3002",
+    completedAt: Date.UTC(2026, 5, 1, 0, 0, 0),
+  });
+
+  assert.equal(message.title, "\u8c03\u8bd5QMT\u7b56\u7565");
+  assert.doesNotMatch(message.title, /\u538b\u7f29\u7eed\u63a5\u542f\u52a8\u4e0a\u4e0b\u6587/);
 });
 
 test("ntfy turn completion uses main-thread filtering", () => {

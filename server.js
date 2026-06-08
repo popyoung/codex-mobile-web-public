@@ -2598,9 +2598,14 @@ function looksLikeThreadIdentifier(value) {
     || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text);
 }
 
+function looksLikeSyntheticNotificationTitle(value) {
+  const text = compactOneLine(value, 160);
+  return /^#*\s*压缩续接启动上下文(?:$|[\s:：-])/u.test(text);
+}
+
 function notificationConversationTitle(value) {
   const title = compactOneLine(value, 120);
-  return title && !looksLikeThreadIdentifier(title) ? title : "";
+  return title && !looksLikeThreadIdentifier(title) && !looksLikeSyntheticNotificationTitle(title) ? title : "";
 }
 
 function notificationSpecificConversationTitle(value) {
@@ -3908,18 +3913,63 @@ function resolveExternalEndpoint() {
         protocol: "jsonl-tcp",
         host: endpoint.host,
         port: Number(endpoint.port),
+        pid: Number(endpoint.pid) || null,
+        startedAt: endpoint.startedAt || null,
         source: MUX_ENDPOINT_FILE,
         capabilities: endpoint.capabilities || null,
         required: true,
       };
     }
     if (endpoint && endpoint.protocol === "ws" && endpoint.url) {
-      return { protocol: "ws", url: endpoint.url, source: MUX_ENDPOINT_FILE, required: true };
+      return {
+        protocol: "ws",
+        url: endpoint.url,
+        pid: Number(endpoint.pid) || null,
+        startedAt: endpoint.startedAt || null,
+        source: MUX_ENDPOINT_FILE,
+        required: true,
+      };
     }
   } catch (_) {
     return null;
   }
   return null;
+}
+
+function appServerEndpointSignature(endpoint) {
+  if (!endpoint || typeof endpoint !== "object") return "";
+  const protocol = String(endpoint.protocol || "");
+  if (protocol === "jsonl-tcp") {
+    return [
+      protocol,
+      String(endpoint.host || ""),
+      String(Number(endpoint.port) || ""),
+      String(endpoint.pid || ""),
+      String(endpoint.startedAt || ""),
+    ].join("|");
+  }
+  if (protocol === "ws") {
+    return [
+      protocol,
+      String(endpoint.url || ""),
+      String(endpoint.pid || ""),
+      String(endpoint.startedAt || ""),
+    ].join("|");
+  }
+  return [
+    protocol,
+    String(endpoint.url || ""),
+    String(endpoint.host || ""),
+    String(endpoint.port || ""),
+    String(endpoint.pid || ""),
+    String(endpoint.startedAt || ""),
+  ].join("|");
+}
+
+function appServerEndpointChanged(currentEndpoint, latestEndpoint) {
+  const current = appServerEndpointSignature(currentEndpoint);
+  const latest = appServerEndpointSignature(latestEndpoint);
+  return Boolean(current && latest && current !== latest);
 }
 
 class CodexAppServerClient {
@@ -3928,6 +3978,8 @@ class CodexAppServerClient {
     this.ws = null;
     this.port = 0;
     this.endpoint = null;
+    this.endpointSignature = "";
+    this.endpointWatchTimer = null;
     this.transportKind = "none";
     this.nextId = 1;
     this.pending = new Map();
@@ -3941,7 +3993,10 @@ class CodexAppServerClient {
   }
 
   async ensure() {
-    if (this.ready && this.isTransportOpen()) return;
+    if (this.ready && this.isTransportOpen() && !this.isConnectedToChangedSharedEndpoint()) return;
+    if (this.ready && this.isTransportOpen()) {
+      this.dropCurrentExternalConnection("shared app-server endpoint changed");
+    }
     if (this.connecting) return this.connecting;
     this.connecting = this.startAndConnect().finally(() => {
       this.connecting = null;
@@ -3953,11 +4008,53 @@ class CodexAppServerClient {
     return this.ws && this.ws.readyState === 1;
   }
 
+  isExternalTransport() {
+    return this.transportKind === "external-jsonl-tcp" || this.transportKind === "external-ws";
+  }
+
+  isConnectedToChangedSharedEndpoint() {
+    if (!this.isExternalTransport()) return false;
+    const latestEndpoint = resolveExternalEndpoint();
+    return appServerEndpointChanged(this.endpoint, latestEndpoint);
+  }
+
+  startEndpointWatcher() {
+    if (this.endpointWatchTimer || !this.requireSharedAppServer) return;
+    this.endpointWatchTimer = setInterval(() => {
+      this.reconnectIfSharedEndpointChanged();
+    }, 2000);
+    if (typeof this.endpointWatchTimer.unref === "function") this.endpointWatchTimer.unref();
+  }
+
+  reconnectIfSharedEndpointChanged() {
+    if (!this.ready || !this.isTransportOpen() || !this.isExternalTransport() || this.connecting) return;
+    if (!this.isConnectedToChangedSharedEndpoint()) return;
+    const oldSignature = this.endpointSignature || appServerEndpointSignature(this.endpoint);
+    const latestEndpoint = resolveExternalEndpoint();
+    const newSignature = appServerEndpointSignature(latestEndpoint);
+    const reason = `shared app-server endpoint changed (${oldSignature} -> ${newSignature})`;
+    console.error(`[codex app-server] ${reason}; reconnecting`);
+    this.dropCurrentExternalConnection(reason);
+    this.ensure().catch((err) => {
+      this.lastError = err.message || String(err);
+      console.error(`[codex app-server] reconnect failed after endpoint change: ${this.lastError}`);
+    });
+  }
+
+  dropCurrentExternalConnection(reason) {
+    this.ready = false;
+    this.lastError = reason;
+    this.failPending(new Error(reason));
+    this.closeTransportOnly();
+    broadcast({ type: "status", status: this.status() });
+  }
+
   async startAndConnect() {
     this.closeTransportOnly();
     const externalEndpoint = resolveExternalEndpoint();
     if (externalEndpoint) {
       this.requireSharedAppServer = true;
+      this.startEndpointWatcher();
       try {
         await this.connectEndpoint(externalEndpoint);
         await this.initialize({ allowAlreadyInitialized: true });
@@ -4064,7 +4161,7 @@ class CodexAppServerClient {
     while (Date.now() < deadline) {
       try {
         if (endpoint.protocol === "jsonl-tcp") return await this.connectJsonLineTcpOnce(endpoint);
-        if (endpoint.protocol === "ws") return await this.connectWebSocketOnce(endpoint.url);
+        if (endpoint.protocol === "ws") return await this.connectWebSocketOnce(endpoint);
         throw new Error(`unsupported app-server endpoint protocol: ${endpoint.protocol}`);
       } catch (err) {
         lastError = err;
@@ -4074,14 +4171,16 @@ class CodexAppServerClient {
     throw lastError || new Error("failed to connect to codex app-server endpoint");
   }
 
-  connectWebSocketOnce(url) {
+  connectWebSocketOnce(endpoint) {
     return new Promise((resolve, reject) => {
+      const url = String(endpoint && endpoint.url || "");
       const ws = new WebSocket(url);
       const timer = setTimeout(() => reject(new Error("codex app-server websocket timeout")), 2500);
       ws.onopen = () => {
         clearTimeout(timer);
         this.ws = ws;
-        this.endpoint = { protocol: "ws", url };
+        this.endpoint = Object.assign({}, endpoint, { protocol: "ws", url });
+        this.endpointSignature = appServerEndpointSignature(this.endpoint);
         this.transportKind = url.includes(`127.0.0.1:${this.port}`) ? "managed-ws-child" : "external-ws";
         ws.onmessage = (event) => this.handleMessage(event.data);
         ws.onclose = () => {
@@ -4115,6 +4214,7 @@ class CodexAppServerClient {
         const connection = new JsonLineConnection(socket);
         this.ws = connection;
         this.endpoint = endpoint;
+        this.endpointSignature = appServerEndpointSignature(this.endpoint);
         this.transportKind = "external-jsonl-tcp";
         this.requireSharedAppServer = true;
         connection.onmessage = (event) => this.handleMessage(event.data);
@@ -6606,6 +6706,8 @@ if (require.main === module) {
 
 module.exports = {
   approvalResponsePayload,
+  appServerEndpointChanged,
+  appServerEndpointSignature,
   mobileConnectLoginUrl,
   notificationOpenPathForThread,
   notificationSpecificConversationTitle,
