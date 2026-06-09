@@ -982,15 +982,54 @@ function visibleWorkspaceKeys(globalState = readGlobalState()) {
   return new Set([...visibleWorkspaceRoots(globalState)].map(normalizeFsPath).filter(Boolean));
 }
 
-function isVisibleWorkspacePath(cwd, globalState = readGlobalState()) {
+function normalizedFsPathBasename(value) {
+  const key = normalizeFsPath(value);
+  if (!key) return "";
+  const parts = key.split("\\").filter(Boolean);
+  return parts[parts.length - 1] || "";
+}
+
+function visibleWorkspaceRepoNames(globalState = readGlobalState()) {
+  return new Set([...visibleWorkspaceRoots(globalState)]
+    .map(normalizedFsPathBasename)
+    .filter(Boolean));
+}
+
+function codexWorktreeRepoName(cwd) {
+  const key = normalizeFsPath(cwd);
+  const worktreesRoot = normalizeFsPath(path.join(CODEX_HOME, "worktrees"));
+  if (!key || !worktreesRoot || !(key === worktreesRoot || key.startsWith(`${worktreesRoot}\\`))) return "";
+  const relative = key.slice(worktreesRoot.length).replace(/^\\+/, "");
+  const parts = relative.split("\\").filter(Boolean);
+  return parts.length >= 2 ? parts[1] : "";
+}
+
+function isThreadCwdVisible(cwd, visibility = null) {
+  const view = visibility || visibilityFromGlobalState();
   const key = normalizeFsPath(cwd);
   if (!key) return false;
-  const roots = visibleWorkspaceKeys(globalState);
-  if (!roots.size) return true;
-  for (const root of roots) {
+  if (!view.workspaceKeys || view.workspaceKeys.size === 0) return true;
+  for (const root of view.workspaceKeys) {
     if (key === root || key.startsWith(`${root}\\`)) return true;
   }
-  return false;
+  const repoName = codexWorktreeRepoName(key);
+  return Boolean(repoName && view.workspaceRepoNames && view.workspaceRepoNames.has(repoName));
+}
+
+function matchesWorkspaceFilter(threadCwd, filterCwd, visibility = null) {
+  const filterKey = normalizeFsPath(filterCwd);
+  if (!filterKey) return true;
+  const threadKey = normalizeFsPath(threadCwd);
+  if (!threadKey) return false;
+  if (threadKey === filterKey || threadKey.startsWith(`${filterKey}\\`)) return true;
+  const filterRepoName = normalizedFsPathBasename(filterKey);
+  const threadRepoName = codexWorktreeRepoName(threadKey);
+  return Boolean(filterRepoName && threadRepoName && filterRepoName === threadRepoName
+    && isThreadCwdVisible(threadKey, visibility));
+}
+
+function isVisibleWorkspacePath(cwd, globalState = readGlobalState()) {
+  return isThreadCwdVisible(cwd, visibilityFromGlobalState(globalState));
 }
 
 function visibleProjectlessThreadIds(globalState = readGlobalState()) {
@@ -1001,6 +1040,7 @@ function visibleProjectlessThreadIds(globalState = readGlobalState()) {
 function visibilityFromGlobalState(globalState = readGlobalState()) {
   return {
     workspaceKeys: visibleWorkspaceKeys(globalState),
+    workspaceRepoNames: visibleWorkspaceRepoNames(globalState),
     projectlessThreadIds: visibleProjectlessThreadIds(globalState),
   };
 }
@@ -1040,8 +1080,8 @@ function isHiddenThread(thread, visibility = null) {
   if (/[/\\](archived|deleted|trash|removed)[_-]?sessions[/\\]/.test(location)) return true;
   if (isBackupRolloutPath(location)) return true;
   if (view.workspaceKeys && view.workspaceKeys.size > 0) {
-    const cwd = normalizeFsPath(thread.cwd);
-    if (cwd) return !view.workspaceKeys.has(cwd);
+    const cwd = String(thread.cwd || "").trim();
+    if (cwd) return !isThreadCwdVisible(cwd, view);
     return !view.projectlessThreadIds.has(thread.id);
   }
   return false;
@@ -1057,6 +1097,17 @@ function filterVisibleThreads(result, globalState = readGlobalState()) {
   if (Array.isArray(out.threads)) out.threads = mergeThreadStateFromStateDb(out.threads)
     .filter((thread) => !isHiddenThread(thread, visibility))
     .map(annotateThreadRolloutStats);
+  return out;
+}
+
+function filterThreadResultByWorkspace(result, cwd, visibility = null) {
+  if (!cwd || !result || typeof result !== "object") return result;
+  const view = visibility || visibilityFromGlobalState();
+  const out = Object.assign({}, result);
+  if (Array.isArray(out.data)) out.data = out.data
+    .filter((thread) => matchesWorkspaceFilter(thread && thread.cwd, cwd, view));
+  if (Array.isArray(out.threads)) out.threads = out.threads
+    .filter((thread) => matchesWorkspaceFilter(thread && thread.cwd, cwd, view));
   return out;
 }
 
@@ -5355,7 +5406,7 @@ async function startThreadFromRequestBody(body, options = {}) {
   progress("validate", "正在检查工作区");
   const globalState = readGlobalState();
   const visibility = visibilityFromGlobalState(globalState);
-  if (visibility.workspaceKeys.size > 0 && !visibility.workspaceKeys.has(normalizeFsPath(cwd))) {
+  if (visibility.workspaceKeys.size > 0 && !isThreadCwdVisible(cwd, visibility)) {
     throw httpStatusError(403, "Workspace is not visible in Codex Desktop");
   }
   const sourceThreadId = String(body.sourceThreadId || "").trim();
@@ -5764,7 +5815,7 @@ function filterFallbackThreads(threads, filters = {}) {
   const search = String(filters.searchTerm || "").trim().toLowerCase();
   return threads
     .filter((thread) => !isHiddenThread(thread, visibility))
-    .filter((thread) => !cwdKey || normalizeFsPath(thread.cwd) === cwdKey)
+    .filter((thread) => !cwdKey || matchesWorkspaceFilter(thread.cwd, filters.cwd, visibility))
     .filter((thread) => {
       if (!search) return true;
       return [thread.name, thread.preview, thread.cwd, thread.id]
@@ -6112,7 +6163,7 @@ async function handleApi(req, res) {
     }
     const globalState = readGlobalState();
     const visibility = visibilityFromGlobalState(globalState);
-    if (visibility.workspaceKeys.size > 0 && !visibility.workspaceKeys.has(normalizeFsPath(cwd))) {
+    if (visibility.workspaceKeys.size > 0 && !isThreadCwdVisible(cwd, visibility)) {
       sendJson(res, 403, { error: "Workspace is not visible in Codex Desktop" });
       return;
     }
@@ -6192,7 +6243,7 @@ async function handleApi(req, res) {
     const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit") || "80")));
     const cursor = url.searchParams.get("cursor") || null;
     const searchTerm = url.searchParams.get("search") || null;
-    if (cwd && !visibility.workspaceKeys.has(normalizeFsPath(cwd))) {
+    if (cwd && !isThreadCwdVisible(cwd, visibility)) {
       sendJson(res, 200, { data: [] });
       return;
     }
@@ -6205,10 +6256,13 @@ async function handleApi(req, res) {
       useStateDbOnly: true,
       sourceKinds: [],
     };
-    if (cwd) params.cwd = cwd;
     if (searchTerm) params.searchTerm = searchTerm;
     try {
-      const result = filterVisibleThreads(await codex.request("thread/list", params, { timeoutMs: READ_RPC_TIMEOUT_MS }), globalState);
+      const result = filterThreadResultByWorkspace(
+        filterVisibleThreads(await codex.request("thread/list", params, { timeoutMs: READ_RPC_TIMEOUT_MS }), globalState),
+        cwd,
+        visibility,
+      );
       if (Array.isArray(result.data)) result.data = result.data.slice(0, limit);
       if (Array.isArray(result.threads)) result.threads = result.threads.slice(0, limit);
       sendJson(res, 200, result);
@@ -6711,7 +6765,10 @@ module.exports = {
   mobileConnectLoginUrl,
   notificationOpenPathForThread,
   notificationSpecificConversationTitle,
+  isHiddenThread,
   isGenericNtfyTurnCompletedMessage,
+  isThreadCwdVisible,
+  matchesWorkspaceFilter,
   ntfyCompletionMetaFromObservedTurn,
   ntfyHeaders,
   ntfyPublishUrl,

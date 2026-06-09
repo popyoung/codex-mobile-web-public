@@ -5,6 +5,13 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 
+process.env.CODEX_MOBILE_KEY = "unit-test-key";
+
+const {
+  isHiddenThread,
+  matchesWorkspaceFilter,
+} = require("../server");
+
 const appJs = fs.readFileSync(path.resolve(__dirname, "..", "public", "app.js"), "utf8");
 const serverJs = fs.readFileSync(path.resolve(__dirname, "..", "server.js"), "utf8");
 
@@ -31,4 +38,25 @@ test("thread list hides subagent child threads", () => {
   assert.match(serverJs, /isSpawnedChildThread/);
   assert.match(serverJs, /exists\(select 1 from thread_spawn_edges where child_thread_id=threads\.id\) as is_spawned_child/);
   assert.match(serverJs, /if \(isSubagentThreadSummary\(thread\)\) return true;/);
+});
+
+test("thread visibility keeps Codex worktrees under the matching workspace", () => {
+  const visibility = {
+    workspaceKeys: new Set(["d:\\git\\qmt"]),
+    workspaceRepoNames: new Set(["qmt"]),
+    projectlessThreadIds: new Set(),
+  };
+  const codexHome = process.env.CODEX_HOME
+    || path.join(process.env.USERPROFILE || process.env.HOME || process.cwd(), ".codex");
+  const worktreeCwd = path.join(codexHome, "worktrees", "e8ce", "QMT");
+  const worktreeSubdir = path.join(worktreeCwd, "src");
+
+  assert.equal(isHiddenThread({
+    id: "thread-worktree",
+    cwd: worktreeCwd,
+    status: { type: "notLoaded" },
+  }, visibility), false);
+  assert.equal(matchesWorkspaceFilter(worktreeCwd, "D:\\Git\\QMT", visibility), true);
+  assert.equal(matchesWorkspaceFilter(worktreeSubdir, "D:\\Git\\QMT", visibility), true);
+  assert.equal(matchesWorkspaceFilter(worktreeCwd, "D:\\Git\\Other", visibility), false);
 });
