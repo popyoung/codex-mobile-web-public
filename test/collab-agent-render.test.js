@@ -25,6 +25,15 @@ function functionBody(name) {
   throw new Error(`could not parse function ${name}`);
 }
 
+function cssRuleBody(selector) {
+  const start = stylesCss.indexOf(`${selector} {`);
+  assert.notEqual(start, -1, `missing css rule ${selector}`);
+  const bodyStart = stylesCss.indexOf("{", start);
+  const bodyEnd = stylesCss.indexOf("}", bodyStart);
+  assert.notEqual(bodyEnd, -1, `missing css rule end ${selector}`);
+  return stylesCss.slice(bodyStart + 1, bodyEnd);
+}
+
 test("collab agent tool calls render as compact summary cards", () => {
   assert.match(appJs, /collabAgentToolCall:\s*"协作 Agent"/);
   assert.match(appJs, /function renderCollabAgentToolCall\(/);
@@ -33,6 +42,51 @@ test("collab agent tool calls render as compact summary cards", () => {
   assert.match(functionBody("renderCollabAgentToolCall"), /collab-agent-raw/);
   assert.match(stylesCss, /\.item\.collabAgentToolCall/);
   assert.match(stylesCss, /\.collab-agent-card/);
+});
+
+test("live operation cards stay compact, four-line, and expose only the newest operation", () => {
+  assert.match(functionBody("renderLiveOperation"), /renderOperationCard\(item, key, \{ status \}\)/);
+  assert.match(functionBody("renderLiveOperation"), /stableOperationRenderKey\(turn, item, index\)/);
+  assert.match(functionBody("renderOperationCard"), /operation-meta-line/);
+  assert.match(functionBody("renderOperationCard"), /operation-detail-line/);
+  assert.match(functionBody("renderOperationCard"), /operation-title[\s\S]*operation-status/);
+  assert.match(functionBody("renderOperationCard"), /operation-duration/);
+  assert.match(functionBody("renderOperationCard"), /operationDurationData\(item, status\)/);
+  assert.match(functionBody("updateTurnTimer"), /updateOperationDurationBadges\(\)/);
+  assert.match(functionBody("operationDurationData"), /operationStartedAtMs\(item\)/);
+  assert.match(functionBody("operationDurationData"), /operationCompletedAtMs\(item\)/);
+  assert.match(functionBody("updateOperationDurationBadges"), /querySelectorAll\("\.operation-duration"\)/);
+  assert.match(functionBody("operationDetailText"), /join\(" \\| "\)/);
+  assert.match(functionBody("visibleItemsForTurn"), /const showOperations = isLatestTurn\(turn\) && isLiveTurn\(turn\)/);
+  assert.match(functionBody("visibleItemsForTurn"), /let latestOperationEntry = null/);
+  assert.match(functionBody("visibleItemsForTurn"), /if \(latestOperationEntry\) visible\[latestOperationEntry\.visibleIndex\] = null/);
+  assert.match(functionBody("visibleItemsForTurn"), /latestOperationEntry = \{ visibleIndex: visible\.length, sourceIndex: index \}/);
+  assert.match(functionBody("visibleItemsForTurn"), /return visible\.filter\(Boolean\)/);
+  assert.doesNotMatch(functionBody("visibleItemsForTurn"), /operationEntryByKey = new Map/);
+  assert.doesNotMatch(functionBody("visibleItemsForTurn"), /lastOperationEntry/);
+  assert.doesNotMatch(appJs, /function trimTrailingOperationCards\(/);
+  assert.match(functionBody("stableOperationRenderKey"), /operationGroupKey\(item\)/);
+  assert.match(functionBody("operationGroupKey"), /item\.command/);
+  assert.match(functionBody("operationGroupKey"), /operationCommandGroupText\(item\)/);
+  assert.match(functionBody("operationCommandGroupText"), /operationCommandName\(item\)/);
+  assert.match(functionBody("operationCommandName"), /shortPath\(stripMatchingOuterQuotes\(token\)\)/);
+  assert.match(functionBody("operationSummaryLines"), /operationCommandSummary\(item\)/);
+  assert.match(functionBody("operationGroupKey"), /operationRawFileNames\(item\)/);
+  assert.match(functionBody("visibleItemsForTurn"), /if \(!showOperations\) return/);
+  assert.doesNotMatch(appJs, /function latestVisibleOperationItem\(/);
+  assert.doesNotMatch(appJs, /function removeOperationalItemsFromTurn\(/);
+  assert.match(stylesCss, /\.operation-meta-line\s*{[\s\S]*display:\s*flex;/);
+  assert.match(stylesCss, /\.operation-meta-line\s*{[\s\S]*justify-content:\s*space-between;/);
+  assert.match(stylesCss, /\.operation-meta-main\s*{[\s\S]*flex:\s*1 1 auto;/);
+  assert.match(stylesCss, /\.operation-title\s*{[\s\S]*font-size:\s*calc\(var\(--content-small-font-size\) \* 0\.92\);/);
+  assert.match(stylesCss, /\.operation-status\s*{[\s\S]*font-size:\s*calc\(var\(--content-small-font-size\) \* 0\.92\);/);
+  assert.match(stylesCss, /\.operation-duration\s*{[\s\S]*font-variant-numeric:\s*tabular-nums;/);
+  const operationDetailCss = cssRuleBody(".operation-detail");
+  assert.match(operationDetailCss, /font-size:\s*calc\(var\(--content-code-font-size\) \* 1\.06\);/);
+  assert.match(operationDetailCss, /-webkit-line-clamp:\s*3;/);
+  assert.match(operationDetailCss, /max-height:\s*calc\(1\.26em \* 3\);/);
+  assert.match(operationDetailCss, /white-space:\s*normal;/);
+  assert.doesNotMatch(operationDetailCss, /white-space:\s*nowrap;/);
 });
 
 test("current-turn subagent panel opens from a left swipe without a topbar button", () => {
@@ -45,6 +99,12 @@ test("current-turn subagent panel opens from a left swipe without a topbar butto
   assert.match(appJs, /function handleSubagentWheelSwipe\(/);
   assert.match(appJs, /addEventListener\("touchstart", beginSubagentSwipe/);
   assert.match(appJs, /addEventListener\("wheel", handleSubagentWheelSwipe/);
+  assert.match(appJs, /function isHorizontalScrollableGestureTarget\(/);
+  assert.match(functionBody("isHorizontalScrollableGestureTarget"), /markdown-mermaid-viewer/);
+  assert.match(functionBody("isHorizontalScrollableGestureTarget"), /markdown-table-wrap/);
+  assert.match(functionBody("isHorizontalScrollableGestureTarget"), /markdown-code-table-preview/);
+  assert.match(functionBody("beginSubagentSwipe"), /isHorizontalScrollableGestureTarget\(event\.target\)/);
+  assert.match(functionBody("handleSubagentWheelSwipe"), /isHorizontalScrollableGestureTarget\(event\.target\)/);
   assert.match(functionBody("isSubagentItem"), /collabAgentToolCall/);
   assert.match(appJs, /function activeSubagentItems\(/);
   assert.match(appJs, /function isActiveSubagentItem\(/);
@@ -59,10 +119,26 @@ test("current-turn subagent panel opens from a left swipe without a topbar butto
   assert.match(functionBody("currentSubagentStatusKind"), /currentLiveTurn\(\) === turn/);
   assert.match(functionBody("currentSubagentStatusKind"), /kind === "completed" \|\| kind === "unknown"/);
   assert.match(functionBody("subagentSwipeAvailable"), /Boolean\(state\.currentThread\)/);
-  assert.match(functionBody("renderSubagentPanel"), /subagent-status-window/);
-  assert.match(functionBody("renderSubagentPanel"), /subagent-empty/);
-  assert.match(functionBody("renderSubagentPanel"), /当前进行中/);
+  assert.match(functionBody("renderSubagentPanel"), /thread-side-panel/);
+  assert.match(functionBody("renderSubagentPanel"), /renderSubagentStatusWindow\(\)/);
+  assert.match(functionBody("renderSubagentPanel"), /renderSideChatPanel\(\)/);
+  assert.match(functionBody("renderSubagentStatusWindow"), /subagent-status-window/);
+  assert.match(functionBody("renderSubagentStatusWindow"), /subagent-empty/);
+  assert.match(functionBody("renderSubagentStatusWindow"), /当前进行中/);
+  assert.match(appJs, /function renderSideChatPanel\(/);
+  assert.match(functionBody("renderSideChatPanel"), /side-chat-section/);
+  assert.match(functionBody("renderSideChatPanel"), /data-side-chat-draft/);
+  assert.match(functionBody("renderSideChatPanel"), /服务器保存/);
+  assert.match(appJs, /function loadSideChat\(/);
+  assert.match(appJs, /function saveSideChatDraft\(/);
+  assert.match(appJs, /function applySideChatCandidate\(/);
+  assert.match(appJs, /function queueSideChatCandidate\(/);
+  assert.match(functionBody("scheduleSideChatDraftSave"), /saveSideChatDraft/);
+  assert.doesNotMatch(functionBody("scheduleSideChatDraftSave"), /localStorage|sessionStorage|indexedDB|draftStore/);
   assert.match(stylesCss, /\.subagent-panel\s*{[\s\S]*position:\s*absolute;/);
+  assert.match(stylesCss, /\.thread-side-panel/);
+  assert.match(stylesCss, /\.side-chat-section/);
+  assert.match(stylesCss, /\.side-chat-form textarea/);
   assert.match(stylesCss, /\.subagent-empty/);
   assert.match(stylesCss, /\.subagent-status-row/);
 });

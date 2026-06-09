@@ -9,23 +9,83 @@ const appJs = fs.readFileSync(path.resolve(__dirname, "..", "public", "app.js"),
 const indexHtml = fs.readFileSync(path.resolve(__dirname, "..", "public", "index.html"), "utf8");
 const stylesCss = fs.readFileSync(path.resolve(__dirname, "..", "public", "styles.css"), "utf8");
 
-test("upward user scroll can jump back to the current answer start", () => {
+function functionBody(name) {
+  const start = appJs.indexOf(`function ${name}(`);
+  assert.notEqual(start, -1, `missing function ${name}`);
+  const bodyStart = appJs.indexOf(") {", start) + 2;
+  assert.notEqual(bodyStart, 1, `missing function body ${name}`);
+  let depth = 0;
+  for (let index = bodyStart; index < appJs.length; index += 1) {
+    const char = appJs[index];
+    if (char === "{") depth += 1;
+    if (char === "}") depth -= 1;
+    if (depth === 0) return appJs.slice(bodyStart + 1, index);
+  }
+  throw new Error(`could not parse function ${name}`);
+}
+
+function assertInOrder(text, patterns) {
+  let offset = 0;
+  for (const pattern of patterns) {
+    const slice = text.slice(offset);
+    const match = pattern instanceof RegExp ? pattern.exec(slice) : null;
+    assert.ok(match, `missing ordered pattern ${pattern}`);
+    offset += match.index + match[0].length;
+  }
+}
+
+test("upward user scroll can jump back to the current turn final receipt", () => {
   assert.match(indexHtml, /id="scrollToTurnReply"/);
+  assert.match(indexHtml, /title="&#22238;&#21040;&#26412;&#36718;&#24635;&#32467;"/);
   assert.match(stylesCss, /\.scroll-turn-reply-button/);
   assert.match(stylesCss, /\.scroll-turn-reply-button\s*\{\s*right: 74px;/);
   assert.match(appJs, /const TURN_REPLY_JUMP_WINDOW_MS = 10 \* 60 \* 1000;/);
   assert.match(appJs, /function rememberRecentCompletedTurnReply\(turnId\)/);
   assert.match(appJs, /rememberRecentCompletedTurnReply\(params\.turn\.id\)/);
+  assert.match(appJs, /postCompletionRefreshTimers: \[\]/);
+  assert.match(appJs, /function schedulePostCompletionThreadRefreshes\(threadId, delays = \[700, 2400\]\)/);
+  assert.match(appJs, /schedulePostCompletionThreadRefreshes\(params\.threadId, \[700, 2400\]\)/);
+  assert.match(appJs, /function latestSuccessfulCompletedTurnMissingUsage\(\)/);
+  assert.match(appJs, /function scheduleUsageBackfillRefresh\(delay = 1200\)/);
+  assert.match(appJs, /scheduleUsageBackfillRefresh\(1400\)/);
+  assert.match(appJs, /state\.usageBackfillAttempts >= 6/);
+  assert.match(appJs, /state\.postCompletionRefreshTimers\.forEach\(\(timer\) => clearTimeout\(timer\)\);/);
+  assert.match(appJs, /clearUsageBackfillRefresh\(\);/);
+  assert.match(appJs, /const previousAnchor = state\.recentCompletedReplyAnchor;/);
+  assert.match(appJs, /const keepActivatedByUserScroll = Boolean\(/);
+  assert.match(appJs, /activatedByCompletion: true/);
+  assert.match(appJs, /activatedByUserScroll: keepActivatedByUserScroll/);
+  assert.match(appJs, /receiptStartLocated: false/);
   assert.match(appJs, /conversationLastScrollTop: 0/);
   assert.match(appJs, /function turnCompletedAtMs\(turn, thread = null\)/);
   assert.match(appJs, /function isRecentReplyJumpTurn\(turn\)/);
   assert.match(appJs, /function updateRecentCompletedReplyAnchorFromScroll\(\)/);
   assert.match(appJs, /if \(delta < -2\) \{\s*activateRecentCompletedReplyAnchorFromUserScroll\(\);/);
+  assert.match(appJs, /delta > 2 && !\(state\.recentCompletedReplyAnchor && state\.recentCompletedReplyAnchor\.activatedByCompletion\)/);
   assert.match(appJs, /activatedByUserScroll: true/);
-  assert.match(appJs, /function turnReplyStartNode\(/);
-  assert.match(appJs, /if \(replies\.length\) return replies\[0\];/);
-  assert.match(appJs, /querySelectorAll\("\.item\.agentMessage"\)/);
+  assert.match(appJs, /if \(!anchor\.activatedByUserScroll && !anchor\.activatedByCompletion\) return null;/);
+  assert.match(appJs, /function turnFinalReceiptNode\(/);
+  assert.match(appJs, /querySelectorAll\("\.item\.agentMessage, \.item\.plan"\)/);
+  assert.match(appJs, /return finalReceipts\[finalReceipts\.length - 1\];/);
+  assert.match(appJs, /return fallbackItems\[fallbackItems\.length - 1\];/);
+  assert.match(appJs, /function scrollConversationToTurnReceiptStart\(turnId\)/);
+  assert.match(appJs, /const target = turnFinalReceiptNode\(\{ turnId \}\);/);
+  assert.match(appJs, /scrollNodeIntoConversationView\(target\);/);
+  assert.match(appJs, /state\.recentCompletedReplyAnchor\.receiptStartLocated = true;/);
+  assert.match(appJs, /function pendingCompletedReceiptStartTurnId\(\)/);
+  assert.doesNotMatch(appJs, /const receiptStartTurnId = pendingCompletedReceiptStartTurnId\(\);/);
+  assert.doesNotMatch(appJs, /renderCurrentThread\(receiptStartTurnId \? \{ scrollToTurnReceiptStart: receiptStartTurnId \} : \{\}\);/);
+  assert.match(functionBody("applyNotification"), /renderCurrentThread\(\{ stickToBottom: true \}\);/);
+  assert.match(appJs, /scrollToTurnReceiptStart/);
+  assert.match(appJs, /const explicitNoStickToBottom = options\.stickToBottom === false \|\| Boolean\(options\.scrollToTurnReceiptStart\);/);
+  assert.doesNotMatch(appJs, /return replies\[0\];/);
+  assert.match(appJs, /function isNodeStartAboveConversationViewport\(node\)/);
+  assert.match(appJs, /return rect\.top < viewport\.top \+ 24;/);
+  assert.match(appJs, /isNodeStartAboveConversationViewport\(replyNode\)/);
   assert.match(appJs, /scrollToTurnReply"\)\)\s*\$\("scrollToTurnReply"\)\.addEventListener\("click", scrollConversationToTurnReply\)/);
+  assert.match(appJs, /function ensureUsageSummaryExpandedVisible\(summary\)/);
+  assert.match(appJs, /function handleUsageSummaryToggle\(event\)/);
+  assert.match(appJs, /addEventListener\("toggle", handleUsageSummaryToggle, true\)/);
 });
 
 test("manual conversation scroll pauses live auto-stick until the user returns to bottom", () => {
@@ -34,13 +94,25 @@ test("manual conversation scroll pauses live auto-stick until the user returns t
   assert.match(appJs, /viewportBottomFollow: null/);
   assert.match(appJs, /function rememberConversationScrollIntent\(\)/);
   assert.match(appJs, /clearSubmittedMessageBottomFollow\(\);\s*clearViewportBottomFollow\(\);\s*syncConversationScrollPosition\(\);/);
+  assert.match(appJs, /const CONVERSATION_SCROLL_INTENT_MS = 1200;/);
+  assert.match(appJs, /function hasRecentConversationScrollIntent\(nowMs = Date\.now\(\)\)/);
+  assert.match(appJs, /const userReadingCurrentTurn = isUserReadingCurrentTurn\(\{ nearBottom \}\);/);
+  assert.match(appJs, /const shouldFollowBottom = !explicitNoStickToBottom\s*&& \(shouldFollowSubmittedMessageToBottom\(\) \|\| shouldFollowViewportChangeToBottom\(\)\);/);
+  assert.match(appJs, /const shouldStickToBottom = !explicitNoStickToBottom\s*&& \(shouldFollowBottom/);
+  assert.match(appJs, /if \(isUserReadingCurrentTurn\(\)\) \{\s*clearSubmittedMessageBottomFollow\(\);\s*return false;\s*\}/);
+  assert.match(appJs, /if \(isUserReadingCurrentTurn\(\)\) \{\s*clearViewportBottomFollow\(\);\s*return false;\s*\}/);
   assert.match(appJs, /function updateConversationAutoScrollHoldFromScroll\(\)/);
-  assert.match(appJs, /if \(currentLiveTurn\(\)\) rememberConversationAutoScrollHold\(\);/);
-  assert.match(appJs, /const shouldFollowBottom = shouldFollowSubmittedMessageToBottom\(\) \|\| shouldFollowViewportChangeToBottom\(\);/);
-  assert.match(appJs, /const shouldStickToBottom = shouldFollowBottom/);
+  assert.match(appJs, /function turnForConversationAutoScrollHold\(\)/);
+  assert.match(appJs, /const turn = turnForConversationAutoScrollHold\(\);/);
+  assert.match(appJs, /if \(!hasRecentConversationScrollIntent\(\)\) return;/);
+  assert.match(appJs, /if \(turnForConversationAutoScrollHold\(\)\) rememberConversationAutoScrollHold\(\);/);
+  assert.doesNotMatch(appJs, /if \(Date\.now\(\) < state\.programmaticScrollUntilMs\) return;\s*if \(isConversationNearBottom\(\)\)/);
+  assert.doesNotMatch(appJs, /const shouldFollowBottom = shouldFollowSubmittedMessageToBottom\(\) \|\| shouldFollowViewportChangeToBottom\(\);/);
+  assert.doesNotMatch(appJs, /const shouldStickToBottom = shouldFollowBottom/);
   assert.match(appJs, /addEventListener\("touchstart", rememberConversationScrollIntent/);
   assert.match(appJs, /addEventListener\("wheel", rememberConversationScrollIntent/);
-  assert.match(appJs, /clearConversationAutoScrollHold\(\);\s*clearRecentCompletedReplyAnchor\(\);\s*clearSubmittedMessageBottomFollow\(\);\s*clearViewportBottomFollow\(\);\s*scrollConversationToBottom\(\);/);
+  assert.match(appJs, /clearConversationAutoScrollHold\(\);\s*clearSubmittedMessageBottomFollow\(\);\s*clearViewportBottomFollow\(\);\s*scrollConversationToBottom\(\);/);
+  assert.doesNotMatch(appJs, /scrollToBottom"\)\)\.addEventListener\("click", \(\) => \{[\s\S]*clearRecentCompletedReplyAnchor\(\);[\s\S]*scrollConversationToBottom\(\);/);
 });
 
 test("orientation and viewport resize preserve bottom position when already near bottom", () => {
@@ -53,21 +125,72 @@ test("orientation and viewport resize preserve bottom position when already near
   assert.match(appJs, /conversationScroll\.createViewportFollow\(threadId/);
   assert.match(appJs, /function scheduleViewportBottomFollowScroll\(\)/);
   assert.match(appJs, /scheduleBottomFollowScroll\(shouldFollowViewportChangeToBottom\);/);
-  assert.match(appJs, /if \(shouldFollow\(\)\) scrollConversationToBottom\(\);/);
+  assert.match(appJs, /if \(shouldFollow\(\)\) scheduleConversationToBottom\(\);/);
   assert.match(appJs, /window\.addEventListener\("orientationchange", \(\) => \{\s*followViewportChangeToBottom\("orientation"\);/);
-  assert.match(appJs, /window\.addEventListener\("resize", \(\) => \{\s*followViewportChangeToBottom\("resize"\);/);
-  assert.match(appJs, /window\.visualViewport\.addEventListener\("resize", \(\) => \{\s*followViewportChangeToBottom\("visual-viewport-resize"\);/);
-  assert.match(appJs, /noteConversationBottomState\(\{ userIntent: Date\.now\(\) - Number\(state\.conversationScrollIntentAtMs \|\| 0\) <= 1200 \}\);/);
+  assert.match(appJs, /window\.addEventListener\("resize", \(\) => \{[\s\S]*if \(!isHermesKeyboardInputActive\(\)\) \{[\s\S]*followViewportChangeToBottom\("resize"\);/);
+  assert.match(appJs, /window\.visualViewport\.addEventListener\("resize", \(\) => \{[\s\S]*if \(!isHermesKeyboardInputActive\(\)\) \{[\s\S]*followViewportChangeToBottom\("visual-viewport-resize"\);/);
+  assert.match(appJs, /window\.visualViewport\.addEventListener\("scroll", \(\) => \{[\s\S]*if \(!isHermesKeyboardInputActive\(\)\) \{[\s\S]*followViewportChangeToBottom\("visual-viewport-scroll"\);/);
+  assert.match(appJs, /noteConversationBottomState\(\{ userIntent: hasRecentConversationScrollIntent\(\) \}\);/);
 });
 
 test("successful message submit follows the new turn to the bottom", () => {
   assert.match(appJs, /const conversationScroll = window\.CodexConversationScroll/);
   assert.match(appJs, /function followSubmittedMessageToBottom\(threadId, clientSubmissionId = ""\)/);
   assert.match(appJs, /conversationScroll\.createSubmittedMessageFollow\(threadId/);
+  assert.match(appJs, /function sustainSubmittedMessageBottomFollow\(turn, itemType, field\)/);
+  assert.match(appJs, /conversationScroll\.extendSubmittedMessageFollow\(follow, \{/);
   assert.match(appJs, /function scheduleSubmittedMessageBottomFollowScroll\(\)/);
   assert.match(appJs, /scheduleBottomFollowScroll\(shouldFollowSubmittedMessageToBottom\);/);
-  assert.match(appJs, /if \(shouldFollow\(\)\) scrollConversationToBottom\(\);/);
+  assert.match(appJs, /if \(shouldFollow\(\)\) scheduleConversationToBottom\(\);/);
   assert.match(appJs, /followSubmittedMessageToBottom\(state\.currentThreadId, clientSubmissionId\);[\s\S]*await api\(`\/api\/threads\/\$\{encodeURIComponent\(state\.currentThreadId\)\}\/messages`/);
+  assert.match(appJs, /sustainSubmittedMessageBottomFollow\(turn, itemType, field\);/);
   assert.match(appJs, /clearSubmittedMessageBottomFollow\(\);[\s\S]*const message = normalizeClientErrorMessage/);
   assert.match(appJs, /conversationScroll\.isNearBottom\(\{/);
+  assert.doesNotMatch(functionBody("renderCurrentThread"), /const shouldFollowBottom = !userReadingCurrentTurn/);
+  assert.match(appJs, /bottomScrollFrame: null/);
+  assert.match(appJs, /bottomFollowTimers: \[\]/);
+  assert.match(appJs, /function scheduleConversationToBottom\(\)/);
+  assert.match(functionBody("scheduleConversationToBottom"), /if \(state\.bottomScrollFrame\) return/);
+  assert.match(functionBody("scheduleConversationToBottom"), /scrollConversationToBottom\(\)/);
+  assert.match(functionBody("scheduleBottomFollowScroll"), /clearBottomFollowTimers\(\);/);
+  assert.match(functionBody("scheduleBottomFollowScroll"), /state\.bottomFollowTimers\.push\(timer\);/);
+});
+
+test("live and final message renders stay anchored when the user is at bottom", () => {
+  const renderBody = functionBody("renderCurrentThread");
+  assertInOrder(renderBody, [
+    /const nearBottom = isConversationNearBottom\(\);/,
+    /const userReadingCurrentTurn = isUserReadingCurrentTurn\(\{ nearBottom \}\);/,
+    /const shouldFollowBottom = !explicitNoStickToBottom\s*&& \(shouldFollowSubmittedMessageToBottom\(\) \|\| shouldFollowViewportChangeToBottom\(\)\);/,
+    /const shouldStickToBottom = !explicitNoStickToBottom\s*&& \(shouldFollowBottom[\s\S]*\(options\.stickToBottom === true \|\| nearBottom\)\)\);/,
+    /updateConversationHtml\(html, conversationRenderSignature\(thread\), \{ stickToBottom: shouldStickToBottom \}\);/,
+  ]);
+
+  const updateBody = functionBody("updateConversationHtml");
+  assert.match(updateBody, /if \(state\.renderedConversationSignature === signature\) \{[\s\S]*if \(options\.stickToBottom\) scheduleConversationToBottom\(\);/);
+  assert.match(updateBody, /state\.renderedConversationSignature = signature;[\s\S]*if \(options\.stickToBottom\) scheduleConversationToBottom\(\);/);
+
+  const appendBody = functionBody("appendToItem");
+  assertInOrder(appendBody, [
+    /sustainSubmittedMessageBottomFollow\(turn, itemType, field\);/,
+    /if \(shouldRenderAfterAppend\(turn, itemType, field, previousValue, nextValue, options\)\) scheduleRenderCurrentThread\(\);/,
+  ]);
+
+  const sustainBody = functionBody("sustainSubmittedMessageBottomFollow");
+  assert.match(sustainBody, /if \(itemType !== "agentMessage" \|\| field !== "text"\) return;/);
+  assert.match(sustainBody, /if \(!turn \|\| !isLatestTurn\(turn\) \|\| !isLiveTurn\(turn\)\) return;/);
+  assert.match(sustainBody, /state\.submittedMessageBottomFollow = conversationScroll\.extendSubmittedMessageFollow\(follow, \{/);
+  assert.match(sustainBody, /scheduleSubmittedMessageBottomFollowScroll\(\);/);
+
+  const notificationBody = functionBody("applyNotification");
+  assert.match(notificationBody, /method === "item\/agentMessage\/delta"[\s\S]*appendToItem\(params\.turnId, params\.itemId, "agentMessage", "text", params\.delta \|\| "", 0, \{ render: "defer-final-receipt" \}\)/);
+  assert.match(notificationBody, /method === "turn\/completed"[\s\S]*renderCurrentThread\(\{ stickToBottom: true \}\);/);
+});
+
+test("thread opens and same-signature renders still land on the latest message", () => {
+  assert.match(appJs, /function followThreadOpenToBottom\(threadId, ttlMs = 8000\)/);
+  assert.match(appJs, /conversationScroll\.createViewportFollow\(id, \{/);
+  assert.match(appJs, /reason: "thread-open"/);
+  assert.match(appJs, /if \(state\.renderedConversationSignature === signature\) \{[\s\S]*if \(options\.stickToBottom\) scheduleConversationToBottom\(\);/);
+  assert.match(appJs, /followThreadOpenToBottom\(threadId\);[\s\S]*renderThreads\(\);[\s\S]*renderCurrentThread\(\{ stickToBottom: true \}\);/);
 });

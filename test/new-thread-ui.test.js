@@ -35,9 +35,14 @@ test("new-thread draft renders model, reasoning, and permission controls", () =>
 test("new-thread message submission includes selected runtime settings", () => {
   const body = functionBody("sendNewThreadMessage");
 
-  assert.match(body, /body\.append\("model",\s*newThreadSelectedModel\(\)\)/);
-  assert.match(body, /body\.append\("effort",\s*newThreadSelectedEffort\(\)\)/);
-  assert.match(body, /body\.append\("permissionMode",\s*newThreadSelectedPermissionMode\(\)\)/);
+  assert.match(body, /const submittedModel = newThreadSelectedModel\(\)/);
+  assert.match(body, /const submittedEffort = newThreadSelectedEffort\(\)/);
+  assert.match(body, /const submittedPermissionMode = newThreadSelectedPermissionMode\(\)/);
+  assert.match(body, /body\.append\("model",\s*submittedModel\)/);
+  assert.match(body, /body\.append\("effort",\s*submittedEffort\)/);
+  assert.match(body, /body\.append\("permissionMode",\s*submittedPermissionMode\)/);
+  assert.match(body, /state\.composerEffort = submittedEffort \|\| "";/);
+  assert.match(body, /writeCurrentDraftToKey\(draftKeyForThread\(threadId\)\)/);
 });
 
 test("existing-thread message submission includes selected runtime settings", () => {
@@ -53,6 +58,22 @@ test("quota display falls back only to a compatible account quota group", () => 
 
   assert.match(body, /state\.rateLimitsByModel\[modelKey\]/, "quota should prefer exact model cache first");
   assert.match(body, /isRateLimitCompatibleWithModel\(state\.rateLimits,\s*modelKey\)/, "quota should fall back only within the same quota group");
+});
+
+test("quota UI ignores source-less rate-limit notifications", () => {
+  const body = functionBody("applyNotification");
+
+  assert.match(body, /method === "account\/rateLimits\/updated"/);
+  assert.doesNotMatch(body, /rememberRateLimits\(params\.rateLimits/, "source-less quota notifications should not overwrite composer quota");
+});
+
+test("quota UI clears stale cache when config has no valid quota snapshot", () => {
+  const body = functionBody("rememberRateLimitsFromConfig");
+
+  assert.match(body, /hasRateLimitSnapshot\(config\.rateLimits \|\| null,\s*config\.rateLimitsByModel \|\| null\)/);
+  assert.match(appJs, /function shouldKeepStoredRateLimitsOnEmptyConfig\(\)[\s\S]*isHermesEmbedMode\(\)[\s\S]*hasRateLimitSnapshot\(state\.rateLimits,\s*state\.rateLimitsByModel\)/);
+  assert.match(body, /else if \(shouldKeepStoredRateLimitsOnEmptyConfig\(\)\)[\s\S]*renderQuotaUsage\(\)/);
+  assert.match(body, /clearStoredRateLimits\(\)/);
 });
 
 test("quota grouping treats Spark as independent and other Codex models as shared", () => {

@@ -10,18 +10,20 @@ const USER_HOME = process.env.USERPROFILE || process.env.HOME || process.cwd();
 const RUNTIME_ROOT = process.env.CODEX_MOBILE_RUNTIME_DIR || path.join(APP_ROOT, ".runtime");
 const CODEX_HOME = process.env.CODEX_HOME || path.join(USER_HOME, ".codex");
 const RUNTIME_CODEX_EXE = path.join(RUNTIME_ROOT, "codex.exe");
-const CODEX_EXE = process.env.CODEX_MUX_CODEX_EXE || (fs.existsSync(RUNTIME_CODEX_EXE) ? RUNTIME_CODEX_EXE : "codex");
+const CODEX_EXE = process.env.CODEX_MUX_CODEX_EXE || resolveCodexExecutable();
 const PASSTHROUGH_ARGS = process.argv.slice(2);
 const CODEX_ARGS = process.env.CODEX_MUX_CODEX_ARGS
   ? process.env.CODEX_MUX_CODEX_ARGS.split(/\s+/).filter(Boolean)
   : PASSTHROUGH_ARGS.length
     ? PASSTHROUGH_ARGS
   : ["app-server", "--analytics-default-enabled"];
+const INBOUND_ARGS = PASSTHROUGH_ARGS.length ? PASSTHROUGH_ARGS : CODEX_ARGS;
 const HOST = process.env.CODEX_MUX_HOST || "127.0.0.1";
 const PORT = Number(process.env.CODEX_MUX_PORT || "0");
 const STANDALONE = /^(1|true|yes|on)$/i.test(process.env.CODEX_MUX_STANDALONE || "");
 const KEEP_ALIVE = STANDALONE || /^(1|true|yes|on)$/i.test(process.env.CODEX_MUX_KEEP_ALIVE || "");
-const RUNTIME_DIR = process.env.CODEX_MUX_RUNTIME_DIR || path.join(RUNTIME_ROOT, "app-server-mux");
+const PUBLISH_ENDPOINT = process.env.CODEX_MUX_PUBLISH_ENDPOINT || "auto";
+const RUNTIME_DIR = process.env.CODEX_MUX_RUNTIME_DIR || path.join(CODEX_HOME, "app-server-mux");
 const ENDPOINT_FILE = process.env.CODEX_MUX_ENDPOINT_FILE || path.join(RUNTIME_DIR, "endpoint.json");
 const LOG_FILE = process.env.CODEX_MUX_LOG_FILE || path.join(RUNTIME_DIR, "mux.log");
 const LOG_MAX_BYTES = Math.max(1024 * 1024, Number(process.env.CODEX_MUX_LOG_MAX_BYTES || String(30 * 1024 * 1024)));
@@ -61,6 +63,45 @@ let nextSyntheticItemId = 1;
 let nextReplaySeq = 1;
 let initializeResult = null;
 let lastLogTrimAt = 0;
+
+function codexExeCandidatesFromDir(dir, maxDepth = 2) {
+  const out = [];
+  function visit(current, depth) {
+    if (!current || depth > maxDepth) return;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch (_) {
+      return;
+    }
+    for (const entry of entries) {
+      const fullPath = path.join(current, entry.name);
+      if (entry.isFile() && entry.name.toLowerCase() === "codex.exe") out.push(fullPath);
+      else if (entry.isDirectory()) visit(fullPath, depth + 1);
+    }
+  }
+  visit(dir, 0);
+  return out;
+}
+
+function resolveCodexExecutable() {
+  const candidates = [];
+  const localAppData = process.env.LOCALAPPDATA || path.join(USER_HOME, "AppData", "Local");
+  candidates.push(...codexExeCandidatesFromDir(path.join(localAppData, "OpenAI", "Codex", "bin"), 2));
+  candidates.push(RUNTIME_CODEX_EXE);
+  const existing = candidates
+    .filter(Boolean)
+    .filter((candidate) => {
+      try {
+        return fs.statSync(candidate).isFile();
+      } catch (_) {
+        return false;
+      }
+    })
+    .map((candidate) => ({ candidate, mtimeMs: fs.statSync(candidate).mtimeMs }))
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return existing[0] ? existing[0].candidate : "codex";
+}
 
 function trimLogFile(filePath, maxBytes, keepBytes) {
   try {
@@ -130,6 +171,34 @@ function assertCommandAvailable(command, label) {
   }
 }
 
+function realCodexChildEnv() {
+  const env = Object.assign({}, process.env, { CODEX_HOME });
+  for (const key of Object.keys(env)) {
+    if (key === "CODEX_CLI_PATH" || key.startsWith("CODEX_MUX_")) {
+      delete env[key];
+    }
+  }
+  env.CODEX_HOME = CODEX_HOME;
+  return env;
+}
+
+function isTruthy(value) {
+  return /^(1|true|yes|on)$/i.test(String(value || ""));
+}
+
+function isFalsey(value) {
+  return /^(0|false|no|off)$/i.test(String(value || ""));
+}
+
+function argsRequestStdioAppServer(args) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = String(args[i] || "");
+    if (arg === "--listen" && String(args[i + 1] || "").startsWith("stdio://")) return true;
+    if (arg.startsWith("--listen=stdio://")) return true;
+  }
+  return false;
+}
+
 function createLineParser(onLine) {
   let buffer = "";
   return (chunk) => {
@@ -191,7 +260,16 @@ function compactMobileNotification(message) {
   return compactMobileObject(cloneJson(message));
 }
 
+function isSyntheticMuxUserMessage(message) {
+  if (!message || message.method !== "item/completed") return false;
+  const item = message.params && message.params.item;
+  return Boolean(item
+    && item.type === "userMessage"
+    && /^mux-user-/.test(String(item.id || "")));
+}
+
 function messageForClient(client, message) {
+  if (isSyntheticMuxUserMessage(message) && !isMobileWebClient(client)) return null;
   if (!isMobileWebClient(client)) return message;
   return compactMobileNotification(message);
 }
@@ -703,10 +781,7 @@ function startChild() {
   assertCommandAvailable(CODEX_EXE, "Codex executable");
   child = spawn(CODEX_EXE, CODEX_ARGS, {
     cwd: APP_ROOT,
-    env: {
-      ...process.env,
-      CODEX_CLI_PATH: CODEX_EXE,
-    },
+    env: realCodexChildEnv(),
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -769,7 +844,7 @@ function startTcpServer() {
     });
   });
 
-  tcpServer.listen(PORT, HOST, () => {
+  tcpServer.listen(PORT, HOST, async () => {
     const address = tcpServer.address();
     const endpoint = {
       protocol: "jsonl-tcp",
@@ -777,16 +852,23 @@ function startTcpServer() {
       port: address.port,
       pid: process.pid,
       childPid: child ? child.pid : null,
+      codexExe: CODEX_EXE,
       startedAt: new Date().toISOString(),
       capabilities: {
         mobileUserMessageEcho: true,
         serverRequestProxy: true,
         notificationReplay: true,
+        threadGoalRpc: true,
       },
     };
-    fs.mkdirSync(path.dirname(ENDPOINT_FILE), { recursive: true });
-    fs.writeFileSync(ENDPOINT_FILE, JSON.stringify(endpoint, null, 2), "utf8");
-    log(`listening ${endpoint.host}:${endpoint.port}; endpoint=${ENDPOINT_FILE}`);
+    const publish = await shouldPublishEndpoint();
+    if (publish.publish) {
+      fs.mkdirSync(path.dirname(ENDPOINT_FILE), { recursive: true });
+      fs.writeFileSync(ENDPOINT_FILE, JSON.stringify(endpoint, null, 2), "utf8");
+      log(`listening ${endpoint.host}:${endpoint.port}; endpoint=${ENDPOINT_FILE}`);
+    } else {
+      log(`listening ${endpoint.host}:${endpoint.port}; endpoint not published: ${publish.reason}`);
+    }
   });
   tcpServer.on("error", (err) => {
     log(`tcp server error: ${err.message}`);
@@ -847,6 +929,30 @@ function connectExistingEndpoint(endpoint) {
       reject(err);
     });
   });
+}
+
+async function shouldPublishEndpoint() {
+  if (isFalsey(PUBLISH_ENDPOINT)) {
+    return { publish: false, reason: "disabled by CODEX_MUX_PUBLISH_ENDPOINT" };
+  }
+  if (isTruthy(PUBLISH_ENDPOINT)) return { publish: true };
+  if (!argsRequestStdioAppServer(INBOUND_ARGS)) return { publish: true };
+
+  const endpoint = readExistingEndpoint();
+  if (!endpoint) return { publish: true };
+  try {
+    const socket = await connectExistingEndpoint(endpoint);
+    try {
+      socket.destroy();
+    } catch (_) {}
+    return {
+      publish: false,
+      reason: `existing mux endpoint is available at ${endpoint.host}:${endpoint.port} pid=${endpoint.pid || ""}`,
+    };
+  } catch (err) {
+    log(`existing mux endpoint unavailable for publish guard; publishing this endpoint: ${err.message}`);
+    return { publish: true };
+  }
 }
 
 function attachDesktopToExistingMux(socket, endpoint) {

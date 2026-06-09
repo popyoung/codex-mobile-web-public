@@ -2,6 +2,8 @@ param(
   [string]$TaskName = "Codex Mobile Web",
   [string]$WorkspacePath = (Split-Path -Parent $MyInvocation.MyCommand.Path),
   [string]$UserProfilePath = $env:USERPROFILE,
+  [string]$ProfileId = "",
+  [string]$CodexHome = "",
   [int]$Port = 8787,
   [int]$MaxWaitSeconds = 45,
   [int]$CurrentNodePid = 0,
@@ -34,11 +36,58 @@ function Test-ContainsPath {
   return $CommandLine.IndexOf($Path, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
 }
 
+function Resolve-CodexHomeFromProfile {
+  param(
+    [string]$RequestedProfileId,
+    [string]$RequestedCodexHome,
+    [string]$RuntimePath,
+    [string]$ProfilePath
+  )
+
+  if (-not [string]::IsNullOrWhiteSpace($RequestedCodexHome)) {
+    return [System.IO.Path]::GetFullPath($RequestedCodexHome)
+  }
+
+  $storePath = Join-Path $RuntimePath "codex-profiles.json"
+  $profile = if ([string]::IsNullOrWhiteSpace($RequestedProfileId)) { "" } else { $RequestedProfileId.Trim().ToLowerInvariant() }
+
+  if ([string]::IsNullOrWhiteSpace($profile) -and (Test-Path -LiteralPath $storePath)) {
+    try {
+      $store = Get-Content -LiteralPath $storePath -Raw -Encoding UTF8 | ConvertFrom-Json
+      $profile = ([string]$store.activeProfileId).Trim().ToLowerInvariant()
+    } catch {
+      $profile = ""
+    }
+  }
+
+  if ([string]::IsNullOrWhiteSpace($profile) -or $profile -eq "default") {
+    return (Join-Path $ProfilePath ".codex")
+  }
+  if ($profile -eq "current" -or $profile -eq "previous") {
+    return (Join-Path (Join-Path $ProfilePath ".codex-homes") $profile)
+  }
+
+  if (Test-Path -LiteralPath $storePath) {
+    try {
+      $store = Get-Content -LiteralPath $storePath -Raw -Encoding UTF8 | ConvertFrom-Json
+      foreach ($item in @($store.profiles)) {
+        if ([string]$item.id -eq $profile -and -not [string]::IsNullOrWhiteSpace([string]$item.codexHome)) {
+          return [System.IO.Path]::GetFullPath([string]$item.codexHome)
+        }
+      }
+    } catch {
+      throw "Failed to read Codex profile store ${storePath}: $($_.Exception.Message)"
+    }
+  }
+
+  throw "Unknown Codex profile '$RequestedProfileId'. Use default/current/previous or pass -CodexHome."
+}
+
 $WorkspacePath = Resolve-ExistingPath $WorkspacePath
 $UserProfilePath = Resolve-ExistingPath $UserProfilePath
 $RuntimeRoot = if ($env:CODEX_MOBILE_RUNTIME_DIR) { $env:CODEX_MOBILE_RUNTIME_DIR } else { Join-Path $WorkspacePath ".runtime" }
-$CodexHome = Join-Path $UserProfilePath ".codex"
-$EndpointFile = Join-Path (Join-Path $RuntimeRoot "app-server-mux") "endpoint.json"
+$CodexHome = Resolve-CodexHomeFromProfile -RequestedProfileId $ProfileId -RequestedCodexHome $CodexHome -RuntimePath $RuntimeRoot -ProfilePath $UserProfilePath
+$EndpointFile = Join-Path $CodexHome "app-server-mux\endpoint.json"
 $LogPath = Join-Path $RuntimeRoot "shared-chain-restart.log"
 
 $ServerPath = Join-Path $WorkspacePath "server.js"
@@ -82,6 +131,42 @@ function New-ProcessTarget {
   }
 }
 
+function Get-EndpointProcessIds {
+  if (-not (Test-Path -LiteralPath $EndpointFile)) {
+    return @()
+  }
+
+  try {
+    $endpoint = Get-Content -LiteralPath $EndpointFile -Raw | ConvertFrom-Json
+    $ids = @()
+    foreach ($value in @($endpoint.pid, $endpoint.childPid)) {
+      if ($value -and [int]$value -gt 0) {
+        $ids += [int]$value
+      }
+    }
+    return @($ids | Select-Object -Unique)
+  } catch {
+    Write-RestartLog "Failed to read endpoint process ids from '$EndpointFile': $($_.Exception.Message)"
+    return @()
+  }
+}
+
+function Get-PortListenerProcessIds {
+  try {
+    $connections = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction Stop
+  } catch {
+    return @()
+  }
+
+  $ids = @()
+  foreach ($connection in @($connections)) {
+    if ($connection.OwningProcess -and [int]$connection.OwningProcess -gt 0) {
+      $ids += [int]$connection.OwningProcess
+    }
+  }
+  return @($ids | Select-Object -Unique)
+}
+
 function Get-FallbackTargetProcesses {
   $targets = @()
   $currentNode = New-ProcessTarget -ProcessId $CurrentNodePid -Name "node.exe"
@@ -89,15 +174,10 @@ function Get-FallbackTargetProcesses {
     $targets += $currentNode
   }
 
-  if (Test-Path -LiteralPath $EndpointFile) {
-    try {
-      $endpoint = Get-Content -LiteralPath $EndpointFile -Raw | ConvertFrom-Json
-      $muxTarget = New-ProcessTarget -ProcessId ([int]$endpoint.pid) -Name "app-server-mux"
-      if ($muxTarget -and -not ($targets | Where-Object { $_.ProcessId -eq $muxTarget.ProcessId })) {
-        $targets += $muxTarget
-      }
-    } catch {
-      Write-RestartLog "Failed to read mux endpoint for fallback process cleanup: $($_.Exception.Message)"
+  foreach ($processId in @(Get-EndpointProcessIds)) {
+    $endpointTarget = New-ProcessTarget -ProcessId $processId
+    if ($endpointTarget -and -not ($targets | Where-Object { $_.ProcessId -eq $endpointTarget.ProcessId })) {
+      $targets += $endpointTarget
     }
   }
 
@@ -106,6 +186,8 @@ function Get-FallbackTargetProcesses {
 
 function Get-TargetProcesses {
   try {
+    $endpointProcessIds = Get-EndpointProcessIds
+    $portListenerProcessIds = Get-PortListenerProcessIds
     $processes = Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
       $name = $_.Name
       $cmd = $_.CommandLine
@@ -122,14 +204,21 @@ function Get-TargetProcesses {
       if ($name -ieq "node.exe" -and (Test-ContainsPath $cmd $ServerPath)) {
         return $true
       }
-      if ($name -ieq "node.exe" -and (Test-ContainsPath $cmd $MuxScriptPath)) {
-        return $true
+      if ($portListenerProcessIds -contains [int]$_.ProcessId) {
+        if ($name -ieq "node.exe" -and ($cmd -match "(^|\s)server\.js(\s|$)" -or (Test-ContainsPath $cmd $ServerPath))) {
+          return $true
+        }
       }
-      if ($name -ieq "codex-app-server-mux.exe" -and (Test-ContainsPath $cmd $MuxExePath)) {
-        return $true
-      }
-      if ($name -ieq "codex.exe" -and (Test-ContainsPath $cmd $RuntimeCodexExePath) -and ($cmd -match "(^|\s)app-server(\s|$)")) {
-        return $true
+      if ($endpointProcessIds -contains [int]$_.ProcessId) {
+        if ($name -ieq "node.exe" -and (Test-ContainsPath $cmd $MuxScriptPath)) {
+          return $true
+        }
+        if ($name -ieq "codex-app-server-mux.exe" -and (Test-ContainsPath $cmd $MuxExePath)) {
+          return $true
+        }
+        if ($name -ieq "codex.exe" -and (Test-ContainsPath $cmd $RuntimeCodexExePath) -and ($cmd -match "(^|\s)app-server(\s|$)")) {
+          return $true
+        }
       }
       return $false
     }
@@ -280,7 +369,7 @@ function Wait-Ready {
   throw "Timed out waiting for Codex Mobile Web shared chain to become ready."
 }
 
-Write-RestartLog "Starting shared-chain restart. workspace='$WorkspacePath' task='$TaskName' currentNodePid=$CurrentNodePid dryRun=$DryRun noStart=$NoStart"
+Write-RestartLog "Starting shared-chain restart. workspace='$WorkspacePath' task='$TaskName' codexHome='$CodexHome' endpointFile='$EndpointFile' currentNodePid=$CurrentNodePid dryRun=$DryRun noStart=$NoStart"
 Stop-MobileTask
 Stop-TargetProcesses
 Remove-EndpointFile

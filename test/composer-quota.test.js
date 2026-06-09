@@ -10,7 +10,11 @@ const indexHtml = fs.readFileSync(path.resolve(__dirname, "..", "public", "index
 const stylesCss = fs.readFileSync(path.resolve(__dirname, "..", "public", "styles.css"), "utf8");
 const serverJs = fs.readFileSync(path.resolve(__dirname, "..", "server.js"), "utf8");
 
-test("composer exposes model, reasoning, permission, branch, and quota cards", () => {
+test("composer exposes Fast bolt, model, reasoning, permission, and quota as compact controls", () => {
+  assert.match(indexHtml, /id="composerCommandControl"/);
+  assert.match(indexHtml, /class="composer-fast-toggle"/);
+  assert.match(indexHtml, /class="composer-fast-icon"/);
+  assert.doesNotMatch(indexHtml, /composer-fast-dot/);
   assert.match(indexHtml, /id="composerModelControl"/);
   assert.match(indexHtml, /id="composerEffortControl"/);
   assert.match(indexHtml, /id="composerPermissionControl"/);
@@ -24,6 +28,12 @@ test("composer exposes model, reasoning, permission, branch, and quota cards", (
   assert.match(appJs, /function openGitBranchPanel\(/);
   assert.match(appJs, /\/api\/git\/branches/);
   assert.match(appJs, /\/api\/git\/checkout/);
+  assert.match(appJs, /setCodexFastCommandEnabled\(!codexFastCommandEnabled\(\)\)/);
+  assert.match(appJs, /showComposerFastHint\(state\.codexFastMode\)/);
+  assert.match(stylesCss, /\.composer-fast-toggle/);
+  assert.match(stylesCss, /\.composer-fast-icon/);
+  assert.match(appJs, /body\.append\("fastMode", "1"\)/);
+  assert.doesNotMatch(appJs, /\/Fast\\n\\n/);
   assert.match(appJs, /body\.append\("model", selectedComposerModel\(\)\)/);
   assert.match(appJs, /body\.append\("effort", selectedComposerEffort\(\)\)/);
 });
@@ -56,21 +66,22 @@ test("phone composer controls stay in one compact status row", () => {
   assert.match(mobileBody, /\.composer-controls\s*{[\s\S]*--composer-control-height:\s*30px;/);
   assert.match(mobileBody, /\.conversation\s*{[\s\S]*padding:\s*14px 12px;/);
   assert.match(mobileBody, /\.composer\s*{[\s\S]*position:\s*relative;[\s\S]*width:\s*100%;/);
+  assert.match(mobileBody, /\.composer\s*{[\s\S]*padding:\s*7px 12px clamp\(8px,\s*calc\(env\(safe-area-inset-bottom,\s*0px\) - 88px\),\s*52px\);/);
   assert.doesNotMatch(mobileBody, /\.composer\s*{[\s\S]*position:\s*fixed;[\s\S]*bottom:\s*0;/);
-  assert.match(mobileBody, /\.composer-controls\s*{[\s\S]*grid-template-columns:\s*minmax\(0,\s*0\.98fr\) minmax\(0,\s*0\.96fr\) minmax\(0,\s*0\.98fr\) minmax\(0,\s*0\.9fr\) minmax\(0,\s*1\.08fr\);/);
+  assert.match(mobileBody, /\.composer-controls\s*{[\s\S]*grid-template-columns:\s*28px minmax\(0,\s*0\.96fr\) minmax\(0,\s*0\.78fr\) minmax\(0,\s*0\.84fr\) minmax\(0,\s*1\.06fr\);/);
   assert.match(mobileBody, /\.composer-control-card\s*{[\s\S]*padding:\s*4px 5px;/);
   assert.match(mobileBody, /\.quota-usage\s*{[\s\S]*padding-inline:\s*4px;/);
   assert.match(mobileBody, /\.quota-inline-sep\s*{[\s\S]*display:\s*inline-block;/);
   assert.match(mobileBody, /\.quota-chip-reset-prefix\s*{[\s\S]*display:\s*none;/);
 });
 
-test("tablet landscape composer controls stay as five cards", () => {
+test("tablet landscape composer controls stay compact with Fast bolt", () => {
   const tabletIndex = stylesCss.indexOf("@media (pointer: coarse) and (orientation: landscape) and (min-width: 900px) and (min-height: 600px)");
   assert.ok(tabletIndex > 0, "missing tablet landscape media query");
 
   const tabletBody = stylesCss.slice(tabletIndex, stylesCss.indexOf("@media (max-width: 760px)"));
   assert.match(tabletBody, /grid-template-columns:\s*clamp\(340px,\s*36vw,\s*400px\) minmax\(0,\s*1fr\);/);
-  assert.match(tabletBody, /\.composer-controls\s*{[\s\S]*grid-template-columns:\s*minmax\(0,\s*1fr\) minmax\(0,\s*0\.9fr\) repeat\(3,\s*minmax\(0,\s*1fr\)\);/);
+  assert.match(tabletBody, /\.composer-controls\s*{[\s\S]*grid-template-columns:\s*28px minmax\(0,\s*0\.96fr\) minmax\(0,\s*0\.78fr\) minmax\(0,\s*0\.84fr\) minmax\(0,\s*1\.06fr\);/);
 });
 
 test("composer control row uses fixed heights", () => {

@@ -61,14 +61,15 @@ function isInside(parent, child) {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
-test("runtime paths default to the repository .runtime directory", () => {
+test("runtime paths keep mobile state in .runtime and mux endpoint in Codex home", () => {
   const expectedRoot = path.resolve(__dirname, "..", ".runtime");
 
   assert.equal(path.resolve(runtimePaths.runtimeRoot), expectedRoot);
   assert.equal(isInside(expectedRoot, runtimePaths.authKeyFile), true);
   assert.equal(isInside(expectedRoot, runtimePaths.uploadRoot), true);
   assert.equal(isInside(expectedRoot, runtimePaths.logFile), true);
-  assert.equal(isInside(expectedRoot, runtimePaths.muxEndpointFile), true);
+  assert.equal(isInside(expectedRoot, runtimePaths.muxEndpointFile), false);
+  assert.match(runtimePaths.muxEndpointFile, /[\\\/]\.codex[\\\/]app-server-mux[\\\/]endpoint\.json$/);
   assert.equal(isInside(expectedRoot, runtimePaths.notifyConfigFile), true);
   assert.equal(isInside(expectedRoot, runtimePaths.pushSubscriptionsFile), true);
   assert.equal(isInside(expectedRoot, runtimePaths.pushVapidFile), true);

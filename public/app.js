@@ -1,18 +1,76 @@
 "use strict";
 
+function initialPluginLaunchKeyFromUrl() {
+  try {
+    const params = new URL(window.location.href, window.location.origin).searchParams;
+    return String(params.get("codexPluginLaunch") || params.get("pluginLaunch") || "").trim();
+  } catch (_) {
+    return "";
+  }
+}
+
+const pluginEmbedApi = window.CodexPluginEmbed || {
+  detect: () => ({ embedded: false, launchKey: initialPluginLaunchKeyFromUrl(), workspaceId: "", routeHint: null, appearance: {} }),
+  isBackMessage: () => false,
+  navigationMessage: () => null,
+  parentOriginFromReferrer: () => "",
+  postBackResult: () => null,
+  postNavigation: () => null,
+};
+const buildRefreshPolicy = window.CodexBuildRefreshPolicy || {
+  shouldPromptForServerBuildChange(serverBuildId, clientBuildId) {
+    const server = String(serverBuildId || "").trim();
+    const client = String(clientBuildId || "").trim();
+    if (!server || !client || server === client) return false;
+    const serverSeq = server.match(/\bcodex-mobile-shell-v([0-9]+)\b/);
+    const clientSeq = client.match(/\bcodex-mobile-shell-v([0-9]+)\b/);
+    if (serverSeq && clientSeq && Number(serverSeq[1]) < Number(clientSeq[1])) return false;
+    return true;
+  },
+};
+const INITIAL_PLUGIN_EMBED = pluginEmbedApi.detect(window.location.href);
+const INITIAL_PLUGIN_LAUNCH_KEY = INITIAL_PLUGIN_EMBED.launchKey || initialPluginLaunchKeyFromUrl();
+
 const state = {
-  key: localStorage.getItem("codexMobileKey") || "",
+  key: INITIAL_PLUGIN_LAUNCH_KEY || (INITIAL_PLUGIN_EMBED.embedded ? "" : localStorage.getItem("codexMobileKey")) || "",
+  imageAuthVersion: 0,
+  pluginEmbed: INITIAL_PLUGIN_EMBED,
+  pluginLaunchSession: Boolean(INITIAL_PLUGIN_LAUNCH_KEY),
+  pluginSessionActive: false,
+  pluginLaunchTarget: null,
+  pluginAppearance: INITIAL_PLUGIN_EMBED.appearance || null,
+  queuedPluginRouteHint: INITIAL_PLUGIN_EMBED.routeHint || null,
+  pendingPluginRouteHint: null,
+  pluginParentOrigin: pluginEmbedApi.parentOriginFromReferrer(document.referrer) || "*",
+  pluginHostViewport: null,
+  pluginNavigationSignature: "",
+  pluginRefreshRequestSignature: "",
+  pluginRefreshPendingNotice: "",
+  pluginRefreshPendingTimer: null,
+  pluginStartupLoading: Boolean(INITIAL_PLUGIN_EMBED.embedded),
+  pluginStartupMessage: "",
+  startupThreadOpenPending: false,
   workspaces: [],
+  workspaceCreateEnabled: true,
+  workspaceCreateRoot: "",
+  workspaceCreateRoots: [],
+  workspaceCreateBusy: false,
   selectedCwd: "",
+  workspaceTokenUsage: null,
+  workspaceTokenUsageDetailsOpen: false,
+  workspaceTokenStatsOpen: false,
   threads: [],
   currentThread: null,
   currentThreadId: "",
   newThreadDraft: false,
+  newThreadTitle: "",
   activeTurnId: "",
   events: null,
   connectionStatus: null,
   renderScheduled: false,
   renderFrame: null,
+  bottomScrollFrame: null,
+  bottomFollowTimers: [],
   scrollToBottomFrame: null,
   recentCompletedReplyAnchor: null,
   conversationScrollIntentAtMs: 0,
@@ -30,11 +88,21 @@ const state = {
   sendProgressStartAt: 0,
   sendProgressWarned: false,
   refreshTimer: null,
+  postCompletionRefreshTimers: [],
+  usageBackfillTimer: null,
+  usageBackfillKey: "",
+  usageBackfillAttempts: 0,
   recoveryTimer: null,
   reconnectNoticeTimer: null,
+  eventRetryTimer: null,
+  eventFallbackPollTimer: null,
+  eventReconnectFailures: 0,
+  eventReconnectDelayMs: 5000,
+  eventFallbackMode: false,
   resumeTimer: null,
   resumeVisualTimers: [],
   resumeSeq: 0,
+  startupInProgress: false,
   draftSaveTimer: null,
   draftRestoreSeq: 0,
   draftAttachmentWarningShown: false,
@@ -55,20 +123,32 @@ const state = {
   threadListLoadSeq: 0,
   threadListLoadController: null,
   threadListLoadedAtMs: 0,
-  openThreadActionId: "",
   threadActionMenuId: "",
   threadLongPress: null,
   renameThreadId: "",
+  continuationDialogThreadId: "",
   renameBusy: false,
   sidebarEdgeSwipe: null,
+  androidBackSidebarSentinelReady: false,
   subagentSwipe: null,
   subagentPanelOpen: false,
-  threadSwipe: null,
+  threadSideChats: new Map(),
+  sideChatLoadingThreadId: "",
+  sideChatError: "",
+  sideChatBusyKey: "",
+  sideChatDraftSaveTimer: null,
+  sideChatDraftSaveSeq: 0,
+  sideChatRenderSignature: "",
   suppressThreadClickUntil: 0,
   suppressThreadClickThreadId: "",
   continuationSourceThreadId: "",
   continuationNewThreadId: "",
   continuationJobId: "",
+  goalDialogThreadId: "",
+  goalDialogExistingGoal: null,
+  goalDialogBusyText: "",
+  goalSubmitBusy: false,
+  lastGoalButtonSubmitAt: 0,
   pendingAttachments: [],
   composerBusy: false,
   sendButtonHint: "",
@@ -78,16 +158,35 @@ const state = {
   maxUploadFiles: 12,
   rolloutWarningThresholdBytes: 100 * 1024 * 1024,
   appVersion: "",
+  serverPlatform: "",
   appUpdateStatus: null,
   appUpdateBusy: false,
   appUpdateError: "",
   appUpdateRestarting: false,
+  updatePanelOpen: false,
+  publicReleaseStatus: null,
+  publicReleaseBusy: false,
+  publicReleaseEnabled: false,
+  publicReleaseRepository: "",
+  publicReleaseBranch: "main",
+  publicPrStatus: null,
+  publicPrBusy: false,
+  publicPrError: "",
+  publicPrEnabled: false,
+  publicPrRepository: "",
+  publicPrPromptedKey: localStorage.getItem("codexMobilePublicPrPromptKey") || "",
+  appWorkspacePath: "",
   sharedRestartBusy: false,
   sharedRestarting: false,
+  sharedRestartDialogOpen: false,
+  sharedRestartRiskThreads: [],
+  sharedRestartScopeLines: [],
+  sharedRestartConfirmResolve: null,
   serverBuildId: "",
   serverAssetBuildId: "",
   pageRefreshAvailable: false,
   pageRefreshBuildId: "",
+  pageRefreshReason: "",
   pageRefreshPreparedConfig: null,
   pageRefreshBusy: false,
   pageRefreshReloading: false,
@@ -114,20 +213,34 @@ const state = {
   newThreadPermissionMode: "full",
   rateLimits: loadJsonStorage("codexMobileRateLimits", null),
   rateLimitsByModel: loadJsonStorage("codexMobileRateLimitsByModel", {}),
+  codexProfiles: [],
+  activeCodexProfileId: "",
+  codexProfileSwitchSupported: false,
+  codexProfileSwitchBusy: false,
+  codexProfileRestarting: false,
   pushServerSupported: false,
   pushSubscribed: false,
   pushBusy: false,
   pushError: "",
   serviceWorkerRegistration: null,
+  mermaidLoadPromise: null,
+  mermaidTheme: "",
+  mermaidRenderSeq: 0,
+  mermaidThemeObserver: null,
   pendingApprovals: new Map(),
+  threadTaskCardDraftStates: new Map(Object.entries(loadJsonStorage("codexMobileThreadTaskCardDraftStates", {}))),
+  scheduledThreadTaskCardDraftCreations: new Set(),
+  activeThreadTaskCardDraftCreations: new Set(),
   runningThreadIds: loadStringSetStorage("codexMobileRunningThreadIds"),
+  runningThreadHintedAtById: loadNumberMapStorage("codexMobileRunningThreadHintedAtById", {}),
   unreadThreadIds: loadStringSetStorage("codexMobileUnreadThreadIds"),
   rolloutWarningDismissals: loadStringSetStorage("codexMobileDismissedRolloutWarnings"),
-  fontSize: localStorage.getItem("codexMobileFontSize") || "default",
+  codexFastMode: localStorage.getItem("codexMobileCodexFastMode") === "on",
+  fontSize: localStorage.getItem("codexMobileFontSize")
+    || (INITIAL_PLUGIN_EMBED.appearance && INITIAL_PLUGIN_EMBED.appearance.fontSize)
+    || "default",
   activityLabel: "",
   activityAtMs: 0,
-  leavingItems: new Map(),
-  leavingCleanupTimer: null,
   lastSendButtonSubmitAt: 0,
   lastSendSubmitStartedAt: 0,
   uiWatchdogTimer: null,
@@ -141,16 +254,35 @@ const state = {
   copyFeedbackTimers: new Map(),
   steerFeedback: null,
   steerFeedbackTimer: null,
+  composerFastHintTimer: null,
+  attachmentProcessingCount: 0,
+  filePreviewSwipe: null,
+  imageAuthRefreshRequested: false,
+  threadHistoryBusy: false,
+  threadHistoryError: "",
 };
+
+function setAuthKey(value) {
+  const next = String(value || "");
+  if (state.key !== next) {
+    state.key = next;
+    state.imageAuthVersion = (Number(state.imageAuthVersion) || 0) + 1;
+  }
+  return state.key;
+}
 
 const MAX_COMMAND_OUTPUT_CHARS = 16000;
 const MAX_LIVE_TEXT_CHARS = 60000;
-const MAX_VISIBLE_TURNS = 12;
-const HISTORY_PAGE_TURNS = 12;
-const MAX_RETAINED_OPERATIONS_PER_TURN = 1;
-const CLIENT_BUILD_ID = "0.1.9|codex-mobile-shell-v66";
+const MAX_VISIBLE_TURNS = 10;
+const MAX_EXPANDED_VISIBLE_TURNS = 200;
+const THREAD_LIST_PAGE_LIMIT = 40;
+const CLIENT_BUILD_ID = "0.1.11|codex-mobile-shell-v253";
+const LONG_RECEIPT_SCROLL_CHARS = 1200;
+const THREAD_HISTORY_TOP_LOAD_PX = 64;
 const PAGE_REFRESH_CHECK_INTERVAL_MS = 60000;
 const PAGE_REFRESH_MIN_CHECK_INTERVAL_MS = 12000;
+const RUNNING_THREAD_HINT_STALE_MS = 20 * 60 * 1000;
+const GITHUB_LINK_PREVIEW_TIMEOUT_MS = 12000;
 const PAGE_SHELL_ASSETS = Object.freeze([
   "/",
   "/index.html",
@@ -161,6 +293,9 @@ const PAGE_SHELL_ASSETS = Object.freeze([
   "/markdown-renderer.js",
   "/viewport-metrics.js",
   "/conversation-scroll.js",
+  "/image-compressor.js",
+  "/plugin-embed.js",
+  "/build-refresh-policy.js",
   "/app.js",
   "/manifest.json",
   "/sw.js",
@@ -170,25 +305,74 @@ const PAGE_SHELL_ASSETS = Object.freeze([
   "/icons/apple-touch-icon.png",
 ]);
 const TURN_REPLY_JUMP_WINDOW_MS = 10 * 60 * 1000;
+const CONVERSATION_SCROLL_INTENT_MS = 1200;
 const STORAGE_THREAD_ID = "codexMobileCurrentThreadId";
 const STORAGE_CONTINUATION_JOB = "codexMobileContinuationJobId";
 const STORAGE_RUNNING_THREAD_IDS = "codexMobileRunningThreadIds";
+const STORAGE_RUNNING_THREAD_HINTED_AT = "codexMobileRunningThreadHintedAtById";
 const STORAGE_UNREAD_THREAD_IDS = "codexMobileUnreadThreadIds";
 const STORAGE_DISMISSED_ROLLOUT_WARNINGS = "codexMobileDismissedRolloutWarnings";
 const STORAGE_FONT_SIZE = "codexMobileFontSize";
+const STORAGE_CODEX_FAST_MODE = "codexMobileCodexFastMode";
 const STORAGE_RATE_LIMITS = "codexMobileRateLimits";
 const STORAGE_RATE_LIMITS_BY_MODEL = "codexMobileRateLimitsByModel";
+const STORAGE_PUBLIC_PR_PROMPT = "codexMobilePublicPrPromptKey";
+const STORAGE_TASK_CARD_DRAFT_STATES = "codexMobileThreadTaskCardDraftStates";
+const PUBLIC_PR_REVIEW_THREAD_TITLE = "Codex Mobile Public PR";
+const MERMAID_SCRIPT_URL = "/vendor/mermaid.min.js";
+const MERMAID_MIN_SCALE = 0.65;
+const MERMAID_MAX_SCALE = 3.2;
+const MERMAID_ZOOM_STEP = 0.2;
+const githubLinkPreviewCache = new Map();
+const SIDE_CHAT_DRAFT_SAVE_DEBOUNCE_MS = 450;
+const SIDE_CHAT_DRAFT_MAX_CHARS = 8000;
+
+function hasStartupThreadOpenIntent() {
+  if (threadIdFromUrlValue(window.location.href)) return true;
+  if (isHermesEmbedMode()) {
+    const routeHint = pluginRouteHintFromUrl(window.location.href) || normalizePluginRouteHint(state.queuedPluginRouteHint);
+    return Boolean(routeHint && routeHint.threadId);
+  }
+  return Boolean(localStorage.getItem(STORAGE_THREAD_ID) || "");
+}
+
+function postStartupStage(stage, startedAt, details = {}) {
+  postClientEvent("startup_stage", Object.assign({
+    stage,
+    elapsedMs: roundedDurationMs(startedAt),
+    hasThreadOpenIntent: Boolean(state.startupThreadOpenPending),
+    currentThreadId: state.currentThreadId || "",
+    threadListCount: Array.isArray(state.threads) ? state.threads.length : 0,
+  }, details || {}));
+}
+
 const DRAFT_SAVE_DEBOUNCE_MS = 250;
+const THREAD_TASK_CARD_DRAFT_CREATE_STALE_MS = 45000;
+const THREAD_TASK_CARD_DRAFT_CREATE_MAX_ATTEMPTS = 3;
+const THREAD_TASK_CARD_BODY_MAX_CHARS = 8000;
+const THREAD_TASK_CARD_COMMAND_PREFIX = "#";
+const THREAD_TASK_CARD_LEGACY_COMMAND_PREFIX = "#自由协作";
+const THREAD_GOAL_COMMAND_PREFIX = "/g";
+const THREAD_TASK_CARD_REQUEST_TAG = "codex-mobile-thread-task-card-request";
+const THREAD_TASK_CARD_DRAFT_TAG = "codex-mobile-thread-task-card-draft";
+const THEME_VALUES = new Set(["system", "dark", "light"]);
 const FONT_SIZE_VALUES = new Set(["small", "default", "large", "xlarge", "xxlarge"]);
 const MENU_OVERLAY_MEDIA = "(max-width: 1180px), (pointer: coarse) and (max-width: 1400px)";
 const TABLET_SPLIT_MEDIA = "(pointer: coarse) and (orientation: landscape) and (min-width: 900px) and (min-height: 600px)";
 const COMPOSER_REVEAL_MARGIN_PX = 14;
 const COMPOSER_REVEAL_DELAYS_MS = [0, 80, 240, 520];
 const SIDEBAR_EDGE_SWIPE_PX = 34;
+const ANDROID_SIDEBAR_EDGE_SWIPE_PX = 84;
+const PLUGIN_EMBED_BACK_EDGE_SWIPE_PX = 44;
+const PLUGIN_EMBED_BACK_SWIPE_MIN_PX = 58;
+const ANDROID_BACK_SIDEBAR_STATE = "codexMobileAndroidBackSidebar";
+const ANDROID_BACK_SIDEBAR_BASE = "base";
+const ANDROID_BACK_SIDEBAR_TOP = "top";
 const SIDEBAR_EDGE_OPEN_MIN_PX = 76;
 const SIDEBAR_EDGE_OPEN_RATIO = 0.22;
 const SUBAGENT_SWIPE_MIN_PX = 70;
 const SUBAGENT_WHEEL_SWIPE_MIN_PX = 48;
+const FILE_PREVIEW_SWIPE_CLOSE_MIN_PX = 62;
 const OPERATIONAL_ITEM_TYPES = new Set(["commandExecution", "fileChange", "dynamicToolCall", "mcpToolCall"]);
 const HIDDEN_SERVER_REQUEST_METHODS = new Set(["item/tool/call"]);
 const USER_INPUT_REQUEST_METHODS = new Set(["item/tool/requestUserInput", "mcpServer/elicitation/request"]);
@@ -204,12 +388,23 @@ const apiClient = window.CodexApiClient.createApiClient({
     return state.key;
   },
   onUnauthorized() {
-    showLogin();
+    if (isHermesEmbedMode()) {
+      requestHermesPluginRefresh("auth_state_changed");
+      showPluginEmbedRecovering("Refreshing Codex Mobile plugin session...");
+    }
+    else showLogin();
+  },
+  onResponseError(details) {
+    if (!isHermesEmbedMode()) return;
+    const reason = pluginRefreshReasonForApiError(details);
+    if (!reason) return;
+    requestHermesPluginRefresh(reason);
   },
 });
 const runtimeSettings = window.CodexRuntimeSettings;
 const viewportMetrics = window.CodexViewportMetrics;
 const conversationScroll = window.CodexConversationScroll;
+const imageCompressor = window.CodexImageCompressor;
 const draftStore = window.CodexDraftStore.createDraftStore({
   storage: localStorage,
   indexedDB: window.indexedDB,
@@ -244,6 +439,30 @@ function loadStringSetStorage(key) {
   }
 }
 
+function loadNumberMapStorage(key, fallback = {}) {
+  try {
+    const value = JSON.parse(localStorage.getItem(key) || "{}");
+    if (!value || typeof value !== "object" || Array.isArray(value)) return fallback;
+    const out = {};
+    for (const [id, timestamp] of Object.entries(value)) {
+      const keyId = String(id || "").trim();
+      const number = Number(timestamp || 0);
+      if (keyId && Number.isFinite(number) && number > 0) out[keyId] = number;
+    }
+    return out;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function saveNumberMapStorage(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value && typeof value === "object" ? value : {}));
+  } catch (_) {
+    // Status hints are best-effort UI state.
+  }
+}
+
 function saveStringSetStorage(key, value) {
   try {
     localStorage.setItem(key, JSON.stringify([...value].filter(Boolean)));
@@ -252,9 +471,96 @@ function saveStringSetStorage(key, value) {
   }
 }
 
+function saveThreadTaskCardDraftStates() {
+  try {
+    const entries = {};
+    for (const [key, value] of state.threadTaskCardDraftStates.entries()) {
+      if (!key || !value || typeof value !== "object") continue;
+      const status = String(value.status || "").trim();
+      if (!status || status === "pending" || status === "creating") continue;
+      entries[key] = {
+        status,
+        error: String(value.error || ""),
+        cardId: String(value.cardId || ""),
+        cardIds: Array.isArray(value.cardIds) ? value.cardIds.map((id) => String(id || "")).filter(Boolean).slice(0, 12) : [],
+      };
+    }
+    localStorage.setItem(STORAGE_TASK_CARD_DRAFT_STATES, JSON.stringify(entries));
+  } catch (_) {
+    // Draft-state persistence is best-effort UI state.
+  }
+}
+
 function normalizeFontSizeValue(value) {
   const normalized = String(value || "default").trim().toLowerCase();
   return FONT_SIZE_VALUES.has(normalized) ? normalized : "default";
+}
+
+function normalizeThemeValue(value) {
+  const normalized = String(value || "").trim().toLowerCase();
+  return THEME_VALUES.has(normalized) ? normalized : "";
+}
+
+function normalizePluginFontSizeValue(value) {
+  const normalized = String(value || "").trim().toLowerCase();
+  return FONT_SIZE_VALUES.has(normalized) ? normalized : "";
+}
+
+function storedFontSizePreference() {
+  try {
+    return normalizePluginFontSizeValue(localStorage.getItem(STORAGE_FONT_SIZE) || "");
+  } catch (_) {
+    return "";
+  }
+}
+
+function normalizePluginAppearance(value) {
+  const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const appearance = {};
+  const theme = normalizeThemeValue(source.theme || source.pluginTheme || source.tone || source.colorScheme || source.color_scheme);
+  const hasFontSize = source.fontSize || source.pluginFontSize || source.font_size;
+  const fontSize = hasFontSize ? normalizePluginFontSizeValue(hasFontSize) : "";
+  if (theme) appearance.theme = theme;
+  if (fontSize) appearance.fontSize = fontSize;
+  return Object.keys(appearance).length ? appearance : null;
+}
+
+function applyPluginAppearancePreference(value) {
+  if (!isHermesEmbedMode()) return;
+  const appearance = normalizePluginAppearance(value);
+  if (!appearance) return;
+  state.pluginAppearance = Object.assign({}, state.pluginAppearance || {}, appearance);
+  if (appearance.theme && window.codexMobileTheme && typeof window.codexMobileTheme.apply === "function") {
+    window.codexMobileTheme.apply(appearance.theme);
+  }
+  const storedFontSize = storedFontSizePreference();
+  if (storedFontSize) {
+    state.pluginAppearance = Object.assign({}, state.pluginAppearance || {}, { fontSize: storedFontSize });
+  }
+  if (appearance.fontSize && !storedFontSize) {
+    state.fontSize = appearance.fontSize;
+    applyFontSizePreference();
+    renderFontSizeControl();
+    const input = $("messageInput");
+    if (input) autoSizeMessageInput(input);
+  }
+}
+
+function currentPluginAppearanceForHost() {
+  if (!isHermesEmbedMode()) return null;
+  const base = normalizePluginAppearance(state.pluginAppearance) || {};
+  const appearance = {};
+  if (base.theme) appearance.theme = base.theme;
+  const fontSize = normalizePluginFontSizeValue(state.fontSize);
+  if (fontSize) appearance.fontSize = fontSize;
+  return Object.keys(appearance).length ? appearance : null;
+}
+
+function syncPluginAppearanceStateFromPreferences() {
+  const appearance = currentPluginAppearanceForHost();
+  if (!appearance) return null;
+  state.pluginAppearance = Object.assign({}, state.pluginAppearance || {}, appearance);
+  return appearance;
 }
 
 function applyFontSizePreference() {
@@ -279,6 +585,11 @@ function setFontSizePreference(value) {
   renderFontSizeControl();
   const input = $("messageInput");
   if (input) autoSizeMessageInput(input);
+  if (isHermesEmbedMode()) {
+    syncPluginAppearanceStateFromPreferences();
+    scrubPluginLaunchUrl();
+    publishPluginNavigationState({ force: true });
+  }
 }
 
 function handleFontSizeChoice(event) {
@@ -294,12 +605,31 @@ function isMenuOverlayMode() {
 }
 
 function viewportState() {
+  const embedded = isHermesEmbedMode();
+  const hostViewport = state.pluginHostViewport && typeof state.pluginHostViewport === "object"
+    ? state.pluginHostViewport
+    : null;
+  const hostKeyboard = hostViewport && hostViewport.keyboard && typeof hostViewport.keyboard === "object"
+    ? hostViewport.keyboard
+    : null;
+  const hostFooter = hostViewport && hostViewport.footer && typeof hostViewport.footer === "object"
+    ? hostViewport.footer
+    : null;
   return viewportMetrics.measureViewport({
     visualHeight: window.visualViewport && window.visualViewport.height,
     visualOffsetTop: window.visualViewport && window.visualViewport.offsetTop,
+    scrollTop: embedded ? Math.max(
+      0,
+      Number(window.scrollY || 0) || 0,
+      Number(document.documentElement && document.documentElement.scrollTop || 0) || 0,
+      Number(document.body && document.body.scrollTop || 0) || 0,
+    ) : 0,
     innerHeight: window.innerHeight,
     clientHeight: document.documentElement && document.documentElement.clientHeight,
     activeElement: document.activeElement,
+    hostKeyboardVisible: Boolean(embedded && hostKeyboard && hostKeyboard.visible),
+    hostKeyboardBottomInset: embedded && hostKeyboard ? hostKeyboard.bottomInset : 0,
+    hostBottomSafeArea: embedded && hostFooter ? hostFooter.safeAreaBottom : 0,
   });
 }
 
@@ -316,13 +646,41 @@ function visualViewportBottom() {
   return window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 0;
 }
 
+function isKeyboardEditableElement(element) {
+  return Boolean(viewportMetrics
+    && typeof viewportMetrics.isKeyboardEditable === "function"
+    && viewportMetrics.isKeyboardEditable(element));
+}
+
+function isHermesKeyboardInputActive() {
+  return isHermesEmbedMode() && isKeyboardEditableElement(document.activeElement);
+}
+
+function resetMobileKeyboardWindowScroll() {
+  if (isHermesEmbedMode() || !isKeyboardEditableElement(document.activeElement)) return;
+  const scrollY = Math.max(
+    0,
+    Number(window.scrollY || 0) || 0,
+    Number(document.documentElement && document.documentElement.scrollTop || 0) || 0,
+    Number(document.body && document.body.scrollTop || 0) || 0,
+  );
+  if (scrollY < 1) return;
+  if (typeof window.scrollTo === "function") window.scrollTo(0, 0);
+  if (document.documentElement) document.documentElement.scrollTop = 0;
+  if (document.body) document.body.scrollTop = 0;
+}
+
 function updateViewportVars() {
+  resetMobileKeyboardWindowScroll();
   const viewport = viewportState();
   if (viewport.keyboardShrunk) {
+    document.documentElement.style.setProperty("--app-top", `${Math.max(0, Math.round(viewport.top || 0))}px`);
     document.documentElement.style.setProperty("--app-height", `${viewport.height}px`);
   } else {
+    document.documentElement.style.removeProperty("--app-top");
     document.documentElement.style.removeProperty("--app-height");
   }
+  document.documentElement.style.setProperty("--host-bottom-safe-area", `${Math.max(0, Math.round(viewport.hostBottomSafeArea || 0))}px`);
   document.documentElement.classList.toggle("keyboard-open", viewport.keyboardShrunk);
 }
 
@@ -384,6 +742,7 @@ function pushSubscriptionToJson(subscription) {
 }
 
 function pushBrowserAvailable() {
+  if (isHermesEmbedMode()) return false;
   return Boolean(state.pushServerSupported
     && window.isSecureContext
     && "serviceWorker" in navigator
@@ -398,6 +757,12 @@ function escapeHtml(value) {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#039;");
+}
+
+function escapeSelectorAttr(value) {
+  const text = String(value ?? "");
+  if (typeof CSS !== "undefined" && CSS && typeof CSS.escape === "function") return CSS.escape(text);
+  return text.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
 
 function resetCopyTextStore() {
@@ -530,6 +895,22 @@ function formatTime(seconds, nowMs = Date.now()) {
   return formatAbsoluteTime(seconds);
 }
 
+function sameLocalDate(left, right) {
+  return left.getFullYear() === right.getFullYear()
+    && left.getMonth() === right.getMonth()
+    && left.getDate() === right.getDate();
+}
+
+function formatCardTimestamp(ms, nowMs = Date.now()) {
+  const value = Number(ms || 0);
+  if (!Number.isFinite(value) || value <= 0) return "";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (sameLocalDate(date, new Date(nowMs))) return time;
+  return `${date.toLocaleDateString([], { month: "2-digit", day: "2-digit" })} ${time}`;
+}
+
 function formatElapsedTime(seconds) {
   const total = Math.max(0, Math.floor(Number(seconds) || 0));
   const hours = Math.floor(total / 3600);
@@ -546,6 +927,7 @@ function statusText(status) {
 
 function saveThreadStatusHints() {
   saveStringSetStorage(STORAGE_RUNNING_THREAD_IDS, state.runningThreadIds);
+  saveNumberMapStorage(STORAGE_RUNNING_THREAD_HINTED_AT, state.runningThreadHintedAtById);
   saveStringSetStorage(STORAGE_UNREAD_THREAD_IDS, state.unreadThreadIds);
 }
 
@@ -632,6 +1014,7 @@ function primeCompletionAudio() {
 }
 
 function showCompletionAlert(threadId, threadName) {
+  if (isHermesEmbedMode()) return;
   if (!state.completionSoundEnabled) return;
   const now = Date.now();
   if (now - state.lastCompletionSoundAt < 1800) return;
@@ -666,6 +1049,54 @@ function markThreadViewed(threadId) {
   saveThreadStatusHints();
 }
 
+function noteRunningThreadHint(threadId, nowMs = Date.now()) {
+  const id = String(threadId || "");
+  if (!id) return false;
+  let changed = false;
+  if (!state.runningThreadIds.has(id)) {
+    state.runningThreadIds.add(id);
+    changed = true;
+  }
+  const previous = Number(state.runningThreadHintedAtById[id] || 0);
+  if (!previous || Math.abs(nowMs - previous) > 1000) {
+    state.runningThreadHintedAtById[id] = nowMs;
+    changed = true;
+  }
+  return changed;
+}
+
+function clearRunningThreadHint(threadId) {
+  const id = String(threadId || "");
+  if (!id) return false;
+  let changed = false;
+  if (state.runningThreadIds.delete(id)) changed = true;
+  if (Object.prototype.hasOwnProperty.call(state.runningThreadHintedAtById, id)) {
+    delete state.runningThreadHintedAtById[id];
+    changed = true;
+  }
+  return changed;
+}
+
+function threadUpdatedAtMs(thread) {
+  return numericTimestampMs(thread && (thread.updatedAtMs || thread.updatedAt || thread.updated_at_ms || thread.updated_at));
+}
+
+function runningThreadHintAgeMs(threadId, thread, nowMs = Date.now()) {
+  const hintedAt = Number(state.runningThreadHintedAtById[String(threadId || "")] || 0);
+  if (hintedAt > 0) return nowMs - hintedAt;
+  const updatedAt = threadUpdatedAtMs(thread);
+  if (updatedAt > 0) return nowMs - updatedAt;
+  return RUNNING_THREAD_HINT_STALE_MS + 1;
+}
+
+function shouldExpireRunningThreadHint(threadId, thread, nowMs = Date.now()) {
+  const id = String(threadId || "");
+  if (!id || !state.runningThreadIds.has(id)) return false;
+  if (isRunningStatus(thread && thread.status) || isCompletedStatus(thread && thread.status)) return false;
+  if (id === state.currentThreadId && state.activeTurnId) return false;
+  return runningThreadHintAgeMs(id, thread, nowMs) > RUNNING_THREAD_HINT_STALE_MS;
+}
+
 function updateThreadStatusHints(threadId, previousStatus, nextStatus, options = {}) {
   const id = String(threadId || "");
   if (!id) return;
@@ -674,13 +1105,10 @@ function updateThreadStatusHints(threadId, previousStatus, nextStatus, options =
   let changed = false;
   let shouldAlert = false;
   if (isRunning) {
-    if (!state.runningThreadIds.has(id)) {
-      state.runningThreadIds.add(id);
-      changed = true;
-    }
+    if (noteRunningThreadHint(id)) changed = true;
     if (state.unreadThreadIds.delete(id)) changed = true;
   } else if (wasRunning) {
-    if (state.runningThreadIds.delete(id)) changed = true;
+    if (clearRunningThreadHint(id)) changed = true;
     if (id !== state.currentThreadId && !state.unreadThreadIds.has(id)) {
       state.unreadThreadIds.add(id);
       changed = true;
@@ -694,6 +1122,7 @@ function updateThreadStatusHints(threadId, previousStatus, nextStatus, options =
 }
 
 function reconcileThreadStatusHints(threads) {
+  const nowMs = Date.now();
   let changed = false;
   for (const thread of threads || []) {
     const id = String(thread && thread.id || "");
@@ -701,13 +1130,15 @@ function reconcileThreadStatusHints(threads) {
     const wasRunning = state.runningThreadIds.has(id);
     const isRunning = isRunningStatus(thread.status);
     if (isRunning && !wasRunning) {
-      state.runningThreadIds.add(id);
+      if (noteRunningThreadHint(id, nowMs)) changed = true;
       state.unreadThreadIds.delete(id);
-      changed = true;
-    } else if (!isRunning && wasRunning) {
-      state.runningThreadIds.delete(id);
+    } else if (isRunning) {
+      if (noteRunningThreadHint(id, nowMs)) changed = true;
+    } else if (wasRunning && isCompletedStatus(thread.status)) {
+      if (clearRunningThreadHint(id)) changed = true;
       if (id !== state.currentThreadId) state.unreadThreadIds.add(id);
-      changed = true;
+    } else if (shouldExpireRunningThreadHint(id, thread, nowMs)) {
+      if (clearRunningThreadHint(id)) changed = true;
     }
   }
   if (changed) saveThreadStatusHints();
@@ -718,6 +1149,9 @@ function statusIconInfo(status, threadId = "") {
   const normalized = text.toLowerCase();
   if (/active|running|queued|processing|inprogress|in_progress|in-progress|pending|started/.test(normalized)) {
     return { kind: "running", label: text || "running", symbol: "" };
+  }
+  if (threadId && state.runningThreadIds.has(String(threadId))) {
+    return { kind: "running", label: text && text !== "notLoaded" ? text : "running", symbol: "" };
   }
   if (threadId && state.unreadThreadIds.has(String(threadId))) {
     return { kind: "unread", label: "completed, unread", symbol: "" };
@@ -769,6 +1203,234 @@ function dismissRolloutWarning(thread) {
 function rolloutSizeText(thread) {
   const size = rolloutSizeBytes(thread);
   return size > 0 ? formatFileSize(size) : "";
+}
+
+function tokenCountValue(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? number : 0;
+}
+
+function formatTokenMillion(value) {
+  const tokens = tokenCountValue(value);
+  if (!tokens) return "0百万";
+  const million = tokens / 1000000;
+  if (million >= 100) return `${million.toFixed(0)}百万`;
+  if (million >= 10) return `${million.toFixed(1)}百万`;
+  if (million >= 0.01) return `${million.toFixed(2)}百万`;
+  return "<0.01百万";
+}
+
+function tokenUsageForThread(thread) {
+  return thread && thread.mobileTokenUsage && typeof thread.mobileTokenUsage === "object"
+    ? thread.mobileTokenUsage
+    : null;
+}
+
+function normalizeThreadGoalStatus(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "active";
+  const normalized = raw.replace(/[-\s]+/g, "_").toLowerCase();
+  if (normalized === "active") return "active";
+  if (normalized === "paused") return "paused";
+  if (normalized === "complete" || normalized === "completed") return "complete";
+  if (normalized === "budget_limited" || normalized === "budgetlimited") return "budgetLimited";
+  if (normalized === "usage_limited" || normalized === "usagelimited") return "usageLimited";
+  if (normalized === "blocked") return "blocked";
+  return normalized.replace(/_([a-z])/g, (_, char) => char.toUpperCase());
+}
+
+function normalizeThreadGoal(goal, fallbackThreadId = "") {
+  if (!goal || typeof goal !== "object") return null;
+  const threadId = String(goal.threadId || fallbackThreadId || "").trim();
+  const objective = String(goal.objective || "").replace(/\s+/g, " ").trim();
+  if (!threadId || !objective) return null;
+  const tokenBudget = goal.tokenBudget === null || goal.tokenBudget === undefined || goal.tokenBudget === ""
+    ? null
+    : Math.max(0, Math.trunc(Number(goal.tokenBudget) || 0));
+  return {
+    threadId,
+    objective,
+    status: normalizeThreadGoalStatus(goal.status),
+    tokenBudget,
+    tokensUsed: Math.max(0, Math.trunc(Number(goal.tokensUsed) || 0)),
+    timeUsedSeconds: Math.max(0, Math.trunc(Number(goal.timeUsedSeconds) || 0)),
+    createdAt: Math.max(0, Math.trunc(Number(goal.createdAt) || 0)),
+    updatedAt: Math.max(0, Math.trunc(Number(goal.updatedAt) || 0)),
+  };
+}
+
+function submittedThreadGoal(threadId, objective, tokenBudget = null) {
+  const now = Date.now();
+  return normalizeThreadGoal({
+    threadId,
+    objective,
+    status: "active",
+    tokenBudget,
+    tokensUsed: 0,
+    timeUsedSeconds: 0,
+    createdAt: now,
+    updatedAt: now,
+  }, threadId);
+}
+
+function threadGoalForThread(thread) {
+  return normalizeThreadGoal(thread && thread.goal, thread && thread.id);
+}
+
+function threadGoalStatusLabel(status) {
+  const value = normalizeThreadGoalStatus(status);
+  if (value === "paused") return "Paused";
+  if (value === "complete") return "Done";
+  if (value === "budgetLimited") return "Budget";
+  if (value === "usageLimited") return "Limited";
+  if (value === "blocked") return "Blocked";
+  return "Goal";
+}
+
+function threadGoalStatusClass(status) {
+  return normalizeThreadGoalStatus(status).replace(/[^a-z0-9_-]+/gi, "-").toLowerCase();
+}
+
+function threadGoalSignature(thread) {
+  const goal = threadGoalForThread(thread);
+  if (!goal) return null;
+  return {
+    objective: goal.objective,
+    status: goal.status,
+    tokenBudget: goal.tokenBudget,
+    tokensUsed: goal.tokensUsed,
+    timeUsedSeconds: goal.timeUsedSeconds,
+    updatedAt: goal.updatedAt,
+  };
+}
+
+function threadGoalBudgetText(goal) {
+  if (!goal) return "";
+  const parts = [];
+  if (Number.isFinite(Number(goal.tokenBudget)) && Number(goal.tokenBudget) > 0) {
+    parts.push(`${Number(goal.tokensUsed || 0).toLocaleString()}/${Number(goal.tokenBudget).toLocaleString()} budget tokens`);
+  } else if (Number(goal.tokensUsed || 0) > 0) {
+    parts.push(`${Number(goal.tokensUsed || 0).toLocaleString()} budget tokens`);
+  }
+  if (Number(goal.timeUsedSeconds || 0) > 0) parts.push(formatElapsedTime(goal.timeUsedSeconds));
+  return parts.join(" | ");
+}
+
+function renderThreadGoalBadge(goal) {
+  if (!goal) return "";
+  const status = normalizeThreadGoalStatus(goal.status);
+  const statusClass = threadGoalStatusClass(status);
+  const label = threadGoalStatusLabel(status);
+  const title = `${label}: ${goal.objective}`;
+  return `<div class="thread-card-goal-badge status-${escapeHtml(statusClass)}" title="${escapeHtml(title)}">${escapeHtml(label)}</div>`;
+}
+
+function renderThreadGoal(thread, previousKeys = new Set()) {
+  const goal = threadGoalForThread(thread);
+  if (!goal) return "";
+  const key = `thread-goal|${goal.threadId}|${goal.status}|${goal.updatedAt}|${goal.objective}`;
+  const statusClass = threadGoalStatusClass(goal.status);
+  const budget = threadGoalBudgetText(goal);
+  return `<section class="thread-goal-card status-${escapeHtml(statusClass)}${entryAnimationClass(key, previousKeys)}" data-render-key="${escapeHtml(key)}">
+    <div class="thread-goal-card-top">
+      <span class="thread-goal-card-label">${escapeHtml(threadGoalStatusLabel(goal.status))}</span>
+      ${budget ? `<span class="thread-goal-card-meta">${escapeHtml(budget)}</span>` : ""}
+    </div>
+    <div class="thread-goal-card-objective">${escapeHtml(goal.objective)}</div>
+  </section>`;
+}
+
+function dialogPrefillThreadGoal(goal) {
+  const normalizedGoal = normalizeThreadGoal(goal, goal && goal.threadId);
+  if (!normalizedGoal) return null;
+  return normalizedGoal.status === "complete" ? null : normalizedGoal;
+}
+
+function currentGoalDialogThread() {
+  const threadId = String(state.goalDialogThreadId || state.currentThreadId || "").trim();
+  return threadById(threadId) || (state.currentThread && String(state.currentThread.id || "") === threadId ? state.currentThread : null);
+}
+
+function goalDialogStatusText(goal) {
+  if (!goal) return "";
+  const parts = [threadGoalStatusLabel(goal.status)];
+  const budget = threadGoalBudgetText(goal);
+  if (budget) parts.push(budget);
+  return parts.join(" | ");
+}
+
+function updateThreadGoalDialogState(goal = state.goalDialogExistingGoal) {
+  const normalizedGoal = dialogPrefillThreadGoal(goal);
+  state.goalDialogExistingGoal = normalizedGoal;
+  const status = $("goalDialogStatus");
+  if (status) {
+    const text = goalDialogStatusText(normalizedGoal);
+    status.textContent = text;
+    status.classList.toggle("hidden", !text);
+  }
+  const actions = $("goalStateActions");
+  if (actions) actions.classList.toggle("hidden", !normalizedGoal);
+  const submitButton = $("goalSubmitButton");
+  if (submitButton && !state.goalSubmitBusy) submitButton.textContent = normalizedGoal ? "Save" : "Send";
+  const closeButton = $("goalCancelButton");
+  if (closeButton) closeButton.textContent = normalizedGoal ? "Close" : "Cancel";
+}
+
+function setThreadGoalDialogBusy(busy, busyText = "Sending...") {
+  state.goalSubmitBusy = Boolean(busy);
+  state.goalDialogBusyText = state.goalSubmitBusy ? String(busyText || "Sending...") : "";
+  [
+    "goalObjectiveInput",
+    "goalTokenBudgetInput",
+    "goalSubmitButton",
+    "goalCancelButton",
+    "goalDialogClose",
+    "goalContinueButton",
+    "goalPauseButton",
+    "goalClearButton",
+  ].forEach((id) => {
+    const el = $(id);
+    if (el) el.disabled = state.goalSubmitBusy;
+  });
+  const button = $("goalSubmitButton");
+  if (button) button.textContent = state.goalSubmitBusy ? state.goalDialogBusyText : (state.goalDialogExistingGoal ? "Save" : "Send");
+}
+
+function openThreadGoalDialog(threadId = state.currentThreadId) {
+  const id = String(threadId || "").trim();
+  if (!id) {
+    showError(new Error("No thread is selected"));
+    return;
+  }
+  const thread = threadById(id) || (state.currentThread && String(state.currentThread.id || "") === id ? state.currentThread : null);
+  if (!thread) {
+    showError(new Error("Thread is not loaded"));
+    return;
+  }
+  const dialog = $("goalDialog");
+  const objectiveInput = $("goalObjectiveInput");
+  const budgetInput = $("goalTokenBudgetInput");
+  if (!dialog || !objectiveInput || !budgetInput) return;
+  const goal = dialogPrefillThreadGoal(threadGoalForThread(thread));
+  state.goalDialogThreadId = id;
+  objectiveInput.value = goal ? goal.objective : "";
+  budgetInput.value = goal && Number(goal.tokenBudget || 0) > 0 ? String(goal.tokenBudget) : "";
+  const subtitle = $("goalDialogSubtitle");
+  if (subtitle) subtitle.textContent = threadTitleForDisplay(thread) || id;
+  updateThreadGoalDialogState(goal);
+  dialog.classList.remove("hidden");
+  setThreadGoalDialogBusy(false);
+  window.setTimeout(() => objectiveInput.focus(), 0);
+}
+
+function closeThreadGoalDialog(force = false) {
+  if (state.goalSubmitBusy && !force) return;
+  const dialog = $("goalDialog");
+  if (dialog) dialog.classList.add("hidden");
+  state.goalDialogThreadId = "";
+  state.goalDialogExistingGoal = null;
+  state.goalDialogBusyText = "";
+  setThreadGoalDialogBusy(false);
 }
 
 function normalizeOptionList(values) {
@@ -899,6 +1561,38 @@ function rememberRateLimits(rateLimits, rateLimitsByModel) {
     localStorage.setItem(STORAGE_RATE_LIMITS_BY_MODEL, JSON.stringify(state.rateLimitsByModel || {}));
   }
   renderQuotaUsage();
+}
+
+function clearStoredRateLimits() {
+  state.rateLimits = null;
+  state.rateLimitsByModel = {};
+  localStorage.removeItem(STORAGE_RATE_LIMITS);
+  localStorage.removeItem(STORAGE_RATE_LIMITS_BY_MODEL);
+  renderQuotaUsage();
+}
+
+function hasRateLimitSnapshot(rateLimits, rateLimitsByModel) {
+  if (rateLimits && typeof rateLimits === "object" && hasCurrentRateLimitWindow(rateLimits)) return true;
+  if (!rateLimitsByModel || typeof rateLimitsByModel !== "object") return false;
+  return Object.values(rateLimitsByModel).some((value) => value && typeof value === "object" && hasCurrentRateLimitWindow(value));
+}
+
+function shouldKeepStoredRateLimitsOnEmptyConfig() {
+  return isHermesEmbedMode() && hasRateLimitSnapshot(state.rateLimits, state.rateLimitsByModel);
+}
+
+function rememberRateLimitsFromConfig(config) {
+  if (!config || typeof config !== "object") return;
+  if (Object.prototype.hasOwnProperty.call(config, "rateLimits")
+    || Object.prototype.hasOwnProperty.call(config, "rateLimitsByModel")) {
+    if (hasRateLimitSnapshot(config.rateLimits || null, config.rateLimitsByModel || null)) {
+      rememberRateLimits(config.rateLimits || null, config.rateLimitsByModel || null);
+    } else if (shouldKeepStoredRateLimitsOnEmptyConfig()) {
+      renderQuotaUsage();
+    } else {
+      clearStoredRateLimits();
+    }
+  }
 }
 
 function rateLimitWindows(rateLimits) {
@@ -1069,6 +1763,99 @@ function renderQuotaDetailPanel(fiveHour, weekly, model) {
   ].join("");
 }
 
+function quotaShortTextFromSnapshot(quota) {
+  const rateLimits = quota && quota.rateLimits || null;
+  const fiveHour = fiveHourRateLimit(rateLimits);
+  const weekly = weeklyRateLimit(rateLimits);
+  return `5h ${quotaRemainingText(fiveHour)} / week ${quotaRemainingText(weekly)}`;
+}
+
+function rememberCodexProfiles(value) {
+  const profiles = value && Array.isArray(value.profiles) ? value.profiles : [];
+  state.codexProfiles = profiles;
+  state.activeCodexProfileId = String(value && value.activeProfileId || "");
+  state.codexProfileSwitchSupported = value ? value.switchSupported !== false : false;
+  renderCodexProfileSettings();
+}
+
+function codexProfileAccountLabel(profile) {
+  const auth = profile && profile.auth || {};
+  if (auth.status === "loggedIn") {
+    return auth.email || auth.name || auth.label || auth.accountId || "Logged in";
+  }
+  if (auth.status === "error") return "Auth unreadable";
+  return "Not logged in";
+}
+
+function renderCodexProfileSettings() {
+  const el = $("codexProfileSettings");
+  if (!el) return;
+  const profiles = Array.isArray(state.codexProfiles) ? state.codexProfiles : [];
+  if (!profiles.length) {
+    el.innerHTML = '<div class="codex-profile-empty">No Codex profiles found</div>';
+    return;
+  }
+  el.innerHTML = profiles.map((profile) => {
+    const id = String(profile.id || "");
+    const active = Boolean(profile.active) || id === state.activeCodexProfileId;
+    const loggedIn = profile.auth && profile.auth.status === "loggedIn";
+    const disabled = active || state.codexProfileSwitchBusy || state.codexProfileRestarting || !state.codexProfileSwitchSupported || !loggedIn;
+    const action = active ? "Active" : "Switch";
+    const title = !state.codexProfileSwitchSupported
+      ? "Profile switching is disabled for this app-server configuration"
+      : !loggedIn
+        ? "Login to this Codex home before switching"
+        : active
+          ? "Current active profile"
+          : "Switch all workspaces to this profile";
+    return `<div class="codex-profile-row${active ? " active" : ""}">`
+      + `<div class="codex-profile-main">`
+      + `<strong>${escapeHtml(profile.label || id)}</strong>`
+      + `<span>${escapeHtml(codexProfileAccountLabel(profile))}</span>`
+      + `<small>${escapeHtml(profile.codexHome || "")}</small>`
+      + `</div>`
+      + `<div class="codex-profile-side">`
+      + `<span class="codex-profile-quota">${escapeHtml(quotaShortTextFromSnapshot(profile.quota))}</span>`
+      + `<button type="button" data-codex-profile-id="${escapeHtml(id)}" ${disabled ? "disabled" : ""} title="${escapeHtml(title)}">${escapeHtml(action)}</button>`
+      + `</div>`
+      + `</div>`;
+  }).join("");
+}
+
+async function loadCodexProfiles() {
+  const profiles = await api("/api/codex-profiles", { timeoutMs: 12000 });
+  rememberCodexProfiles(profiles);
+  return profiles;
+}
+
+async function handleCodexProfileSettingsClick(event) {
+  const button = event.target.closest("[data-codex-profile-id]");
+  if (!button || button.disabled) return;
+  const profileId = button.getAttribute("data-codex-profile-id") || "";
+  if (!profileId || state.codexProfileSwitchBusy || state.codexProfileRestarting) return;
+  const profile = state.codexProfiles.find((item) => String(item.id || "") === profileId);
+  const label = profile ? `${profile.label || profileId} (${codexProfileAccountLabel(profile)})` : profileId;
+  if (!window.confirm(`Switch all Codex Mobile workspaces to ${label}?`)) return;
+  state.codexProfileSwitchBusy = true;
+  clearStoredRateLimits();
+  $("connectionState").textContent = "Switching Codex profile...";
+  renderCodexProfileSettings();
+  try {
+    await api("/api/codex-profiles/active", {
+      method: "POST",
+      body: JSON.stringify({ profileId }),
+      timeoutMs: 12000,
+    });
+    state.codexProfileRestarting = true;
+    $("connectionState").textContent = "Codex profile switched. Restarting...";
+    renderCodexProfileSettings();
+    showReconnectRefreshPrompt("restart");
+  } finally {
+    state.codexProfileSwitchBusy = false;
+    renderCodexProfileSettings();
+  }
+}
+
 function appVersionText(status = state.appUpdateStatus) {
   const version = String((status && status.version) || state.appVersion || "").trim();
   return version ? `v${version}` : "Version";
@@ -1141,6 +1928,144 @@ async function refreshAppUpdateStatus(options = {}) {
   } finally {
     state.appUpdateBusy = false;
     renderAppUpdateStatus();
+    renderUpdatePanel();
+  }
+}
+
+function currentUpdateUsesPublicRelease(status = state.appUpdateStatus) {
+  const remoteUrl = String(status && status.remoteUrl || "").toLowerCase();
+  const repository = String(state.publicReleaseRepository || state.publicPrRepository || "").toLowerCase();
+  if (!remoteUrl || !repository) return false;
+  return remoteUrl.includes(`github.com/${repository}`) || remoteUrl.endsWith(`/${repository}.git`) || remoteUrl.endsWith(`/${repository}`);
+}
+
+function updateStatusLine(status) {
+  if (!status) return "Not checked";
+  if (state.appUpdateRestarting || status.restartScheduled) return "Restart pending";
+  if (state.appUpdateBusy || status.checking) return "Checking";
+  if (status.applying) return "Updating";
+  if (status.error) return `Error: ${status.error}`;
+  if (status.supported === false) return status.reason || "Not supported";
+  if (status.updateAvailable && status.canFastForward) return `Update available: ${status.remoteShort || status.remoteCommit || ""}`.trim();
+  if (status.updateAvailable) return `Update blocked: ${status.reason || "cannot fast-forward"}`;
+  return "Up to date";
+}
+
+function publicReleaseStatusLine(status) {
+  if (!state.publicReleaseEnabled) return "Public release check disabled";
+  if (!status) return "Not checked";
+  if (state.publicReleaseBusy || status.checking) return "Checking";
+  if (status.error) return `Error: ${status.error}`;
+  if (status.supported === false) return status.reason || "Not supported";
+  if (status.updateAvailable) return `Public latest: ${status.publicShort || ""}`.trim();
+  return "Matches Public latest";
+}
+
+function updateActionButton(action, label, options = {}) {
+  const classes = ["update-action-button"];
+  if (options.primary) classes.push("primary");
+  return `<button type="button" class="${escapeHtml(classes.join(" "))}" data-update-action="${escapeHtml(action)}" ${options.disabled ? "disabled" : ""}>${escapeHtml(label)}</button>`;
+}
+
+function renderUpdatePanel() {
+  const dialog = $("updateDialog");
+  const content = $("updatePanelContent");
+  if (!dialog || !content) return;
+  dialog.classList.toggle("hidden", !state.updatePanelOpen);
+  if (!state.updatePanelOpen) return;
+  const current = state.appUpdateStatus || {};
+  const release = state.publicReleaseStatus || {};
+  const publicCheckout = currentUpdateUsesPublicRelease(current) || Boolean(release.currentCheckoutUsesPublicRelease);
+  const canApplyCurrent = Boolean(current.updateAvailable && current.canFastForward && !state.appUpdateBusy && !state.appUpdateRestarting);
+  const currentButtons = [
+    updateActionButton("refresh-current", state.appUpdateBusy ? "Checking..." : "Check current", { disabled: state.appUpdateBusy }),
+    updateActionButton("apply-current", publicCheckout ? "Update from Public" : "Apply current update", {
+      primary: canApplyCurrent,
+      disabled: !canApplyCurrent,
+    }),
+  ].join("");
+  const publicButtons = [
+    updateActionButton("refresh-public", state.publicReleaseBusy ? "Checking..." : "Check Public", {
+      disabled: state.publicReleaseBusy || !state.publicReleaseEnabled,
+    }),
+    updateActionButton("public-pr", state.publicPrBusy ? "Checking PR..." : "Public PR", {
+      disabled: state.publicPrBusy || !state.publicPrEnabled,
+    }),
+  ].join("");
+  content.innerHTML = `
+    <section class="update-card">
+      <div class="update-card-title">Current checkout</div>
+      <div class="update-row">
+        <strong>${escapeHtml(updateStatusLine(current))}</strong>
+        <span class="update-row-meta">${escapeHtml(current.remote || "origin")}/${escapeHtml(current.branch || "main")} ${escapeHtml(current.localShort || "")}${current.remoteShort ? ` -> ${escapeHtml(current.remoteShort)}` : ""}</span>
+        <span class="update-row-detail">${escapeHtml(current.reason || current.remoteUrl || "Checks the Git remote configured for this running checkout.")}</span>
+      </div>
+      <div class="update-actions">${currentButtons}</div>
+    </section>
+    <section class="update-card">
+      <div class="update-card-title">Public release</div>
+      <div class="update-row">
+        <strong>${escapeHtml(publicReleaseStatusLine(release))}</strong>
+        <span class="update-row-meta">${escapeHtml(release.repository || state.publicReleaseRepository || "")}/${escapeHtml(release.branch || state.publicReleaseBranch || "main")} ${escapeHtml(release.publicShort || "")}</span>
+        <span class="update-row-detail">${escapeHtml(publicCheckout ? "This checkout tracks Public, so the current update button applies Public fast-forward updates." : "This checkout does not track Public; Public latest is shown for reference here.")}</span>
+      </div>
+      <div class="update-actions">${publicButtons}</div>
+    </section>`;
+}
+
+async function refreshPublicReleaseStatus(options = {}) {
+  if (!state.key || !state.publicReleaseEnabled) return null;
+  if (state.publicReleaseBusy && !options.force) return state.publicReleaseStatus;
+  state.publicReleaseBusy = true;
+  renderUpdatePanel();
+  try {
+    const params = new URLSearchParams();
+    if (options.force) params.set("force", "1");
+    const status = await api(`/api/public-release/status${params.toString() ? `?${params.toString()}` : ""}`, {
+      timeoutMs: 18000,
+    });
+    state.publicReleaseStatus = status;
+    return status;
+  } catch (err) {
+    state.publicReleaseStatus = Object.assign({}, state.publicReleaseStatus || {}, {
+      enabled: state.publicReleaseEnabled,
+      repository: state.publicReleaseRepository,
+      branch: state.publicReleaseBranch,
+      error: err.message || String(err),
+    });
+    return state.publicReleaseStatus;
+  } finally {
+    state.publicReleaseBusy = false;
+    renderUpdatePanel();
+  }
+}
+
+function openUpdatePanel() {
+  state.updatePanelOpen = true;
+  renderUpdatePanel();
+  publishPluginNavigationState({ force: true });
+  refreshAppUpdateStatus({ fetch: true, force: true, silent: true }).then(renderUpdatePanel).catch(() => renderUpdatePanel());
+  refreshPublicReleaseStatus({ force: true }).catch(() => renderUpdatePanel());
+}
+
+function closeUpdatePanel() {
+  state.updatePanelOpen = false;
+  renderUpdatePanel();
+  publishPluginNavigationState({ force: true });
+}
+
+function handleUpdatePanelClick(event) {
+  const button = event.target && event.target.closest("[data-update-action]");
+  if (!button) return;
+  const action = button.dataset.updateAction;
+  if (action === "refresh-current") {
+    refreshAppUpdateStatus({ fetch: true, force: true, silent: true }).then(renderUpdatePanel).catch(showError);
+  } else if (action === "apply-current") {
+    handleAppUpdateClick().then(renderUpdatePanel).catch(showError);
+  } else if (action === "refresh-public") {
+    refreshPublicReleaseStatus({ force: true }).catch(showError);
+  } else if (action === "public-pr") {
+    handlePublicPrStatusClick().catch(showError);
   }
 }
 
@@ -1149,6 +2074,265 @@ function scheduleStartupUpdateCheck() {
   window.setTimeout(() => {
     refreshAppUpdateStatus({ fetch: true, force: true, silent: true }).catch(() => {});
   }, 900);
+}
+
+function publicPrPromptKey(status) {
+  if (!status || !status.hasOpenPullRequests) return "";
+  const pullRequests = Array.isArray(status.pullRequests) ? status.pullRequests : [];
+  const marker = pullRequests
+    .map((pr) => `#${pr.number || ""}:${pr.updatedAt || ""}`)
+    .filter(Boolean)
+    .join("|");
+  return `${status.repository || ""}|${status.openPullRequestCount || pullRequests.length}|${marker}`;
+}
+
+function publicPrSummaryText(status) {
+  const pullRequests = Array.isArray(status && status.pullRequests) ? status.pullRequests : [];
+  if (!pullRequests.length) return "";
+  return pullRequests
+    .map((pr) => `#${pr.number} ${pr.title || ""}`.trim())
+    .join("; ");
+}
+
+function normalizedPublicPrReviewTitle(value) {
+  return String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function publicPrReviewThreadTitle() {
+  return PUBLIC_PR_REVIEW_THREAD_TITLE;
+}
+
+function findPublicPrReviewThread(workspacePath = "") {
+  const titleKey = normalizedPublicPrReviewTitle(publicPrReviewThreadTitle());
+  const workspace = String(workspacePath || "").trim();
+  return state.threads.find((thread) => {
+    if (!thread || !thread.id) return false;
+    const threadTitle = normalizedPublicPrReviewTitle(thread.name || thread.title || thread.preview || "");
+    if (threadTitle !== titleKey) return false;
+    return !workspace || threadMatchesWorkspaceCwd(thread.cwd || "", workspace);
+  }) || null;
+}
+
+function workspacePathBaseName(value) {
+  const text = String(value || "").trim().replace(/[\\/]+$/, "");
+  if (!text) return "";
+  const parts = text.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] || "";
+}
+
+function workspacePathIsVisible(value) {
+  const key = normalizeFsPath(value);
+  if (!key) return false;
+  return (state.workspaces || []).some((workspace) => normalizeFsPath(workspace && workspace.cwd) === key);
+}
+
+function visibleWorkspaceWithBaseName(value) {
+  const baseName = workspacePathBaseName(value).toLowerCase();
+  if (!baseName) return "";
+  const match = (state.workspaces || []).find((workspace) => workspace
+    && workspace.cwd
+    && workspacePathBaseName(workspace.cwd).toLowerCase() === baseName);
+  return match ? String(match.cwd || "").trim() : "";
+}
+
+function publicPrReviewWorkspacePath() {
+  const appWorkspace = String(state.appWorkspacePath || "").trim();
+  if (workspacePathIsVisible(appWorkspace)) return appWorkspace;
+  const sameNameWorkspace = visibleWorkspaceWithBaseName(appWorkspace);
+  if (sameNameWorkspace) return sameNameWorkspace;
+  const selectedWorkspace = String(state.selectedCwd || "").trim();
+  if (workspacePathIsVisible(selectedWorkspace)) return selectedWorkspace;
+  const currentWorkspace = String((state.currentThread && state.currentThread.cwd) || "").trim();
+  if (workspacePathIsVisible(currentWorkspace)) return currentWorkspace;
+  return appWorkspace || selectedWorkspace || currentWorkspace;
+}
+
+async function openPublicPrReviewThreadIfAvailable(workspacePath, text) {
+  let target = findPublicPrReviewThread(workspacePath);
+  if (!target) {
+    try {
+      await loadThreads({ silent: true });
+    } catch (err) {
+      postClientEvent("public_pr_reuse_lookup_failed", { message: err.message || String(err) });
+    }
+    target = findPublicPrReviewThread(workspacePath);
+  }
+  if (!target || !target.id) return false;
+  await loadThread(target.id, { source: "public-pr" });
+  setComposerText(text);
+  scheduleCurrentDraftSave();
+  updateComposerControls();
+  return true;
+}
+
+function renderPublicPrStatus() {
+  const el = $("publicPrStatus");
+  if (!el) return;
+  const status = state.publicPrStatus || {};
+  const enabled = state.publicPrEnabled && status.enabled !== false;
+  const checking = state.publicPrBusy || Boolean(status.checking);
+  const hasPrs = Boolean(status.hasOpenPullRequests);
+  const blocked = Boolean(status.error || status.supported === false);
+  let label = "Public PR";
+  let title = state.publicPrRepository ? `Check ${state.publicPrRepository} pull requests` : "Check public pull requests";
+  if (checking) {
+    label = "PR...";
+    title = "Checking public pull requests";
+  } else if (hasPrs) {
+    label = `PR ${status.openPullRequestCount || (status.pullRequests || []).length}`;
+    title = `Open public PRs: ${publicPrSummaryText(status) || label}`;
+  } else if (status.checkedAt && enabled) {
+    label = "No PR";
+    title = `No open public PRs in ${status.repository || state.publicPrRepository || "public repo"}`;
+  } else if (blocked) {
+    label = "PR ?";
+    title = status.error || status.reason || "Public PR check is unavailable";
+  }
+  el.textContent = label;
+  el.title = title;
+  el.classList.toggle("hidden", !enabled && !status.error);
+  el.classList.toggle("available", hasPrs);
+  el.classList.toggle("blocked", blocked);
+  el.classList.toggle("checking", checking);
+  el.disabled = state.publicPrBusy;
+}
+
+async function refreshPublicPrStatus(options = {}) {
+  if (!state.key || !state.publicPrEnabled) return null;
+  if (state.publicPrBusy && !options.force) return state.publicPrStatus;
+  state.publicPrBusy = true;
+  if (!options.silent) renderPublicPrStatus();
+  try {
+    const params = new URLSearchParams();
+    if (options.force) params.set("force", "1");
+    const status = await api(`/api/public-pull-requests/status${params.toString() ? `?${params.toString()}` : ""}`, {
+      timeoutMs: 18000,
+    });
+    state.publicPrStatus = status;
+    state.publicPrError = status && status.error ? status.error : "";
+    if (!options.skipPrompt) maybePromptPublicPrMerge(status);
+    return status;
+  } catch (err) {
+    state.publicPrError = err.message || String(err);
+    state.publicPrStatus = Object.assign({}, state.publicPrStatus || {}, {
+      enabled: state.publicPrEnabled,
+      repository: state.publicPrRepository,
+      error: state.publicPrError,
+    });
+    return state.publicPrStatus;
+  } finally {
+    state.publicPrBusy = false;
+    renderPublicPrStatus();
+    renderUpdatePanel();
+  }
+}
+
+function scheduleStartupPublicPrCheck() {
+  if (!state.key || !state.publicPrEnabled) return;
+  window.setTimeout(() => {
+    refreshPublicPrStatus({ force: true, silent: true }).catch(() => {});
+  }, 1600);
+}
+
+function publicPrMergeInstruction(status) {
+  const summary = publicPrSummaryText(status);
+  const repository = status && status.repository || state.publicPrRepository || "pentiumxp/codex-mobile-web-public";
+  return [
+    `请检查 public 仓库 ${repository} 的开放 PR${summary ? `：${summary}` : ""}。`,
+    "按当前项目规则先评估 PR 是否可合并；如要合并，更新 public README 的中文发布说明，运行验证和隐私扫描，再提交并推送 public。",
+    "不要复制 .agent-context、runtime state、本地密钥、上传内容或机器特定诊断。完成 public 后再同步回 private 并重新验证。",
+  ].join("\n");
+}
+
+async function preparePublicPrMergePrompt(status) {
+  const text = publicPrMergeInstruction(status);
+  if (composerHasContent()) {
+    window.alert("检测到 public 开放 PR，但输入框已有内容。请处理当前草稿后点击 Public PR 按钮。");
+    return;
+  }
+  if (!state.workspaces.length) {
+    await loadWorkspaces().catch((err) => {
+      postClientEvent("public_pr_workspace_lookup_failed", { message: err.message || String(err) });
+    });
+  }
+  const workspacePath = publicPrReviewWorkspacePath();
+  if (!workspacePath) {
+    setComposerText(text);
+    scheduleCurrentDraftSave();
+    updateComposerControls();
+    return;
+  }
+  saveCurrentDraftNow();
+  state.selectedCwd = workspacePath;
+  syncSidebarWorkspaceSelect();
+  updateWorkspacePath();
+  renderWorkspaceTokenUsage();
+  if (await openPublicPrReviewThreadIfAvailable(workspacePath, text)) {
+    if (isMenuOverlayMode()) closeSidebarMenu();
+    return;
+  }
+  clearCurrentThreadSelection({ saveDraft: false });
+  state.selectedCwd = workspacePath;
+  state.newThreadDraft = true;
+  state.newThreadTitle = publicPrReviewThreadTitle();
+  state.sendButtonHint = "";
+  restoreDraftForCurrentTarget();
+  state.newThreadTitle = publicPrReviewThreadTitle();
+  setComposerText(text);
+  syncSidebarWorkspaceSelect();
+  updateWorkspacePath();
+  renderWorkspaceTokenUsage();
+  renderThreads();
+  renderCurrentThread();
+  updateComposerControls();
+  scheduleCurrentDraftSave();
+  if (isMenuOverlayMode()) closeSidebarMenu();
+}
+
+function rememberPublicPrPrompt(status) {
+  const key = publicPrPromptKey(status);
+  if (!key) return;
+  state.publicPrPromptedKey = key;
+  localStorage.setItem(STORAGE_PUBLIC_PR_PROMPT, key);
+}
+
+function maybePromptPublicPrMerge(status) {
+  if (!status || !status.hasOpenPullRequests) return;
+  const key = publicPrPromptKey(status);
+  if (!key || key === state.publicPrPromptedKey) return;
+  const confirmed = window.confirm([
+    `检测到 public 仓库有 ${status.openPullRequestCount || (status.pullRequests || []).length} 个开放 PR。`,
+    publicPrSummaryText(status),
+    "",
+    "是否准备一条合并/发布检查任务？",
+  ].filter(Boolean).join("\n"));
+  rememberPublicPrPrompt(status);
+  if (confirmed) preparePublicPrMergePrompt(status).catch(showError);
+}
+
+async function handlePublicPrStatusClick() {
+  if (state.publicPrBusy) return;
+  let status = state.publicPrStatus;
+  if (!status || !status.checkedAt || status.error) {
+    status = await refreshPublicPrStatus({ force: true, skipPrompt: true });
+  }
+  if (!status) return;
+  if (status.error && !status.hasOpenPullRequests) {
+    window.alert(`public PR 检查失败：${status.error}`);
+    return;
+  }
+  if (!status.hasOpenPullRequests) {
+    window.alert("当前未检测到 public 开放 PR。");
+    return;
+  }
+  const confirmed = window.confirm([
+    `检测到 public 仓库有 ${status.openPullRequestCount || (status.pullRequests || []).length} 个开放 PR。`,
+    publicPrSummaryText(status),
+    "",
+    "是否准备一条合并/发布检查任务？",
+  ].filter(Boolean).join("\n"));
+  rememberPublicPrPrompt(status);
+  if (confirmed) await preparePublicPrMergePrompt(status);
 }
 
 async function handleAppUpdateClick() {
@@ -1207,6 +2391,7 @@ async function handleAppUpdateClick() {
   } finally {
     state.appUpdateBusy = false;
     renderAppUpdateStatus();
+    renderUpdatePanel();
   }
 }
 
@@ -1220,18 +2405,142 @@ function renderSharedRestartButton() {
   el.classList.toggle("checking", state.sharedRestartBusy || restarting);
 }
 
+function renderHardRefreshButton() {
+  const el = $("hardRefreshButton");
+  if (!el) return;
+  const reloading = state.pageRefreshReloading;
+  el.textContent = reloading ? "刷新中" : "硬刷新";
+  el.title = reloading
+    ? "Refreshing the current PWA page shell"
+    : "Fetch current page assets, update the service worker, and reload this PWA page";
+  el.disabled = reloading;
+  el.classList.toggle("checking", reloading);
+}
+
+function sharedRestartScopeLines() {
+  const isMac = state.serverPlatform === "darwin";
+  return isMac
+    ? [
+      "这会短暂断开当前页面连接，并重启这台 Mac 上的 Mobile Web 服务。",
+      "不会重启 Codex Desktop、shared mux 或其它本机服务。",
+    ]
+    : [
+      "这会短暂断开当前页面连接，并重启 Mobile Web、shared mux 和本地 app-server。",
+      "不会重启 WSL、Codex Desktop 或其它本机服务。",
+    ];
+}
+
+function restartRiskThreads(threads) {
+  const seen = new Set();
+  const result = [];
+  for (const thread of threads || []) {
+    const id = String(thread && thread.id || "");
+    if (!id || seen.has(id) || !isRunningStatus(thread.status)) continue;
+    seen.add(id);
+    result.push(thread);
+  }
+  if (state.currentThreadId && state.activeTurnId && !seen.has(String(state.currentThreadId))) {
+    const current = state.currentThread || threadById(state.currentThreadId) || { id: state.currentThreadId, name: "Current session", status: { type: "active" } };
+    result.unshift(current);
+  }
+  return result;
+}
+
+async function fetchRestartRiskThreads() {
+  const params = new URLSearchParams({ limit: "200", archived: "false" });
+  const result = await api(`/api/threads?${params}`, { timeoutMs: 45000 });
+  return restartRiskThreads(visibleThreads(result.data || []));
+}
+
+function restartRiskThreadTitle(thread) {
+  return String(thread && (thread.name || thread.preview || thread.id) || "Untitled session").trim();
+}
+
+function restartRiskThreadMeta(thread) {
+  const parts = [];
+  const cwd = shortPath(thread && thread.cwd);
+  if (cwd) parts.push(cwd);
+  const status = statusText(thread && thread.status);
+  if (status) parts.push(status);
+  return parts.join(" | ");
+}
+
+function renderSharedRestartDialog() {
+  const dialog = $("restartConfirmDialog");
+  const subtitle = $("restartConfirmSubtitle");
+  const content = $("restartConfirmContent");
+  const proceed = $("restartConfirmProceed");
+  if (!dialog || !content || !subtitle || !proceed) return;
+  dialog.classList.toggle("hidden", !state.sharedRestartDialogOpen);
+  if (!state.sharedRestartDialogOpen) {
+    content.innerHTML = "";
+    return;
+  }
+  const riskThreads = state.sharedRestartRiskThreads || [];
+  const hasRisk = riskThreads.length > 0;
+  subtitle.textContent = hasRisk
+    ? `${riskThreads.length} running session${riskThreads.length === 1 ? "" : "s"} may be interrupted`
+    : "No running sessions were found";
+  proceed.textContent = hasRisk ? "仍然重启" : "Restart";
+  proceed.classList.toggle("danger", hasRisk);
+  const scopeHtml = (state.sharedRestartScopeLines || [])
+    .map((line) => `<div class="restart-confirm-line">${escapeHtml(line)}</div>`)
+    .join("");
+  const riskHtml = hasRisk
+    ? `<div class="restart-risk-block">
+        <div class="restart-risk-title">Running sessions</div>
+        <div class="restart-risk-list">
+          ${riskThreads.slice(0, 6).map((thread) => {
+            const meta = restartRiskThreadMeta(thread);
+            return `<div class="restart-risk-item">
+              <div class="restart-risk-item-title">${escapeHtml(restartRiskThreadTitle(thread))}</div>
+              ${meta ? `<div class="restart-risk-item-meta">${escapeHtml(meta)}</div>` : ""}
+            </div>`;
+          }).join("")}
+          ${riskThreads.length > 6 ? `<div class="restart-risk-more">另有 ${escapeHtml(String(riskThreads.length - 6))} 个 running session</div>` : ""}
+        </div>
+      </div>`
+    : `<div class="restart-safe-block">当前没有检测到 running session。重启仍会短暂断开本页面连接。</div>`;
+  content.innerHTML = `
+    <div class="restart-confirm-message">
+      ${hasRisk
+        ? "重启可能会打断正在通过 Codex Mobile 同步或运行的 session。建议等它们结束后再重启。"
+        : "确认重启 Codex Mobile Web？"}
+    </div>
+    ${riskHtml}
+    <div class="restart-confirm-scope">${scopeHtml}</div>
+  `;
+}
+
+function closeSharedRestartDialog(confirmed = false) {
+  const resolve = state.sharedRestartConfirmResolve;
+  state.sharedRestartDialogOpen = false;
+  state.sharedRestartRiskThreads = [];
+  state.sharedRestartScopeLines = [];
+  state.sharedRestartConfirmResolve = null;
+  renderSharedRestartDialog();
+  if (resolve) resolve(Boolean(confirmed));
+}
+
+function requestSharedRestartConfirmation(riskThreads, scopeLines) {
+  if (state.sharedRestartConfirmResolve) closeSharedRestartDialog(false);
+  state.sharedRestartRiskThreads = riskThreads || [];
+  state.sharedRestartScopeLines = scopeLines || [];
+  state.sharedRestartDialogOpen = true;
+  renderSharedRestartDialog();
+  return new Promise((resolve) => {
+    state.sharedRestartConfirmResolve = resolve;
+  });
+}
+
 async function handleSharedRestartClick() {
   if (state.sharedRestartBusy || state.sharedRestarting) return;
-  const confirmed = window.confirm([
-    "确认重启 Codex Mobile Web？",
-    "",
-    "这会短暂断开当前页面连接，并重启 Mobile Web、shared mux 和本地 app-server。",
-    "不会重启 WSL、Codex Desktop 或其它本机服务。",
-  ].join("\n"));
-  if (!confirmed) return;
   state.sharedRestartBusy = true;
   renderSharedRestartButton();
   try {
+    const riskThreads = await fetchRestartRiskThreads();
+    const confirmed = await requestSharedRestartConfirmation(riskThreads, sharedRestartScopeLines());
+    if (!confirmed) return;
     const result = await api("/api/restart/shared-chain", {
       method: "POST",
       body: "{}",
@@ -1239,19 +2548,29 @@ async function handleSharedRestartClick() {
     });
     state.sharedRestarting = true;
     state.sharedRestartBusy = false;
+    showReconnectRefreshPrompt("restart");
     const connection = $("connectionState");
     if (connection) connection.textContent = "Restarting";
     renderSharedRestartButton();
-    window.setTimeout(() => window.location.reload(), Math.max(2500, Number(result.restartInMs || 900) + 3500));
   } catch (err) {
-    state.sharedRestartBusy = false;
-    renderSharedRestartButton();
     showError(err);
+  } finally {
+    if (!state.sharedRestarting) {
+      state.sharedRestartBusy = false;
+      renderSharedRestartButton();
+    }
   }
 }
 
 function serverBuildIdFromConfig(config) {
-  return String(config && (config.clientBuildId || config.shellCacheName || config.buildId || config.version) || "").trim();
+  return String(config && (config.clientBuildId || config.shellCacheName || config.buildId) || "").trim();
+}
+
+function shouldPromptForServerBuildChange(serverBuildId, clientBuildId) {
+  if (buildRefreshPolicy && typeof buildRefreshPolicy.shouldPromptForServerBuildChange === "function") {
+    return buildRefreshPolicy.shouldPromptForServerBuildChange(serverBuildId, clientBuildId);
+  }
+  return Boolean(serverBuildId && clientBuildId && serverBuildId !== clientBuildId);
 }
 
 function pageShellAssetUrl(asset, buildId) {
@@ -1325,13 +2644,39 @@ async function pruneOldShellCaches(expectedCacheName) {
     .map((key) => window.caches.delete(key)));
 }
 
+async function clearAllShellCaches() {
+  if (!("caches" in window)) return;
+  const keys = await window.caches.keys();
+  await Promise.all(keys
+    .filter((key) => String(key || "").startsWith("codex-mobile-shell-"))
+    .map((key) => window.caches.delete(key)));
+}
+
+async function resetPageShellServiceWorker() {
+  if (!("serviceWorker" in navigator)) return null;
+  const registrations = await navigator.serviceWorker.getRegistrations();
+  await Promise.all(registrations.map((registration) => registration.unregister().catch(() => false)));
+  state.serviceWorkerRegistration = null;
+  const registration = await navigator.serviceWorker.register("/sw.js");
+  if (registration && registration.update) await registration.update().catch(() => {});
+  state.serviceWorkerRegistration = registration || null;
+  return registration || null;
+}
+
+function pageReloadUrlWithBust() {
+  const url = new URL(window.location.href, window.location.origin);
+  url.searchParams.set("shellReload", String(Date.now()));
+  return url.href;
+}
+
 function initializePageBuildState(config) {
   state.serverBuildId = CLIENT_BUILD_ID || serverBuildIdFromConfig(config);
   state.serverAssetBuildId = String(config && config.buildId || "").trim();
   const currentServerBuildId = serverBuildIdFromConfig(config);
-  if (state.serverBuildId && currentServerBuildId && currentServerBuildId !== state.serverBuildId) {
+  if (shouldPromptForServerBuildChange(currentServerBuildId, state.serverBuildId)) {
     state.pageRefreshBuildId = currentServerBuildId;
-    schedulePageRefreshCheck(0, { force: true });
+    state.pageRefreshReason = "build";
+    state.pageRefreshAvailable = true;
   }
   renderPageRefreshPrompt();
 }
@@ -1339,12 +2684,46 @@ function initializePageBuildState(config) {
 function renderPageRefreshPrompt() {
   const el = $("pageRefreshPrompt");
   if (!el) return;
+  const restarting = state.pageRefreshReason === "restart";
+  const reconnecting = state.pageRefreshReason === "reconnect" || restarting;
   el.classList.toggle("hidden", !state.pageRefreshAvailable && !state.pageRefreshReloading);
   el.disabled = state.pageRefreshReloading;
-  el.textContent = state.pageRefreshReloading ? "正在刷新页面…" : "页面有新版本，点击刷新";
-  el.title = state.pageRefreshBuildId
-    ? `服务端版本已变为 ${state.pageRefreshBuildId}，点击刷新页面`
-    : "服务端页面资源已更新，点击刷新页面";
+  if (state.pageRefreshReloading) {
+    el.textContent = restarting ? "Waiting for service, then refreshing..." : reconnecting ? "Refreshing and reconnecting..." : "Refreshing page...";
+  } else {
+    el.textContent = restarting ? "Service restarted. Tap to refresh." : reconnecting ? "Connection changed. Tap to refresh." : "New version available. Tap to refresh.";
+  }
+  el.title = restarting || reconnecting
+    ? "Manual refresh only; the page will not reload until this button is tapped."
+    : state.pageRefreshBuildId
+    ? `Server version is ${state.pageRefreshBuildId}. Tap to refresh manually.`
+    : "Server page assets changed. Tap to refresh manually.";
+  renderHardRefreshButton();
+}
+
+async function handleHardRefreshClick() {
+  if (state.pageRefreshReloading) return;
+  state.pageRefreshPreparedConfig = null;
+  state.pageRefreshReason = "build";
+  state.pageRefreshAvailable = true;
+  await refreshPageForNewBuild();
+}
+
+function showReconnectRefreshPrompt(reason = "reconnect") {
+  if (state.pageRefreshReloading) return;
+  if (isHermesEmbedMode() && reason !== "restart") return;
+  state.pageRefreshAvailable = true;
+  state.pageRefreshReason = reason === "restart" ? "restart" : "reconnect";
+  state.pageRefreshPreparedConfig = null;
+  renderPageRefreshPrompt();
+}
+
+function clearReconnectRefreshPrompt() {
+  if (state.pageRefreshReason !== "reconnect" || state.pageRefreshReloading) return;
+  state.pageRefreshAvailable = false;
+  state.pageRefreshReason = "";
+  state.pageRefreshPreparedConfig = null;
+  renderPageRefreshPrompt();
 }
 
 async function checkPageRefreshAvailability(options = {}) {
@@ -1364,11 +2743,22 @@ async function checkPageRefreshAvailability(options = {}) {
       state.serverAssetBuildId = nextAssetBuildId;
       return;
     }
-    const clientChanged = Boolean(nextBuildId && nextBuildId !== state.serverBuildId);
+    const serverBuildChanged = Boolean(nextBuildId && nextBuildId !== state.serverBuildId);
+    const serverBuildNeedsRefresh = serverBuildChanged && shouldPromptForServerBuildChange(nextBuildId, state.serverBuildId);
     const assetsChanged = Boolean(nextAssetBuildId && state.serverAssetBuildId && nextAssetBuildId !== state.serverAssetBuildId);
-    if (clientChanged || assetsChanged) {
-      await preparePageShellAssets(config, { populateCache: true });
+    if (assetsChanged && !serverBuildNeedsRefresh) {
+      state.serverAssetBuildId = nextAssetBuildId;
+      return;
+    }
+    if (serverBuildNeedsRefresh) {
+      if (isHermesEmbedMode()) {
+        state.pageRefreshBuildId = nextBuildId;
+        state.pageRefreshPreparedConfig = config;
+        requestHermesPluginRefresh("server_build_changed");
+        return;
+      }
       state.pageRefreshAvailable = true;
+      state.pageRefreshReason = "build";
       state.pageRefreshBuildId = nextBuildId;
       state.pageRefreshPreparedConfig = config;
       renderPageRefreshPrompt();
@@ -1386,12 +2776,32 @@ function schedulePageRefreshCheck(delayMs = 0, options = {}) {
   }, Math.max(0, Number(delayMs || 0)));
 }
 
+function scheduleVisiblePageRefreshCheck(delayMs = 0, options = {}) {
+  if (document.visibilityState === "hidden") return;
+  schedulePageRefreshCheck(delayMs, options);
+}
+
 function startPageRefreshChecks() {
   if (state.pageRefreshTimer) clearInterval(state.pageRefreshTimer);
   state.pageRefreshTimer = window.setInterval(() => {
     if (document.visibilityState === "hidden") return;
     checkPageRefreshAvailability({ silent: true }).catch(() => {});
   }, PAGE_REFRESH_CHECK_INTERVAL_MS);
+}
+
+async function waitForPageBuildConfig(timeoutMs = 18000) {
+  const startedAt = Date.now();
+  let lastError = null;
+  while (Date.now() - startedAt < timeoutMs) {
+    try {
+      const config = await fetchPageBuildConfig();
+      if (config) return config;
+    } catch (err) {
+      lastError = err;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 900));
+  }
+  throw lastError || new Error("Mobile Web is still unavailable");
 }
 
 async function refreshPageForNewBuild() {
@@ -1401,22 +2811,26 @@ async function refreshPageForNewBuild() {
   saveCurrentDraftNow();
   let config = state.pageRefreshPreparedConfig;
   try {
-    const latestConfig = await fetchPageBuildConfig();
+    const reconnectRefresh = state.pageRefreshReason === "reconnect" || state.pageRefreshReason === "restart";
+    const latestConfig = reconnectRefresh
+      ? await waitForPageBuildConfig()
+      : await fetchPageBuildConfig();
     if (latestConfig) config = latestConfig;
     if (!config) throw new Error("page refresh build config unavailable");
+    rememberRateLimitsFromConfig(config);
+    await clearAllShellCaches();
     if (config) await preparePageShellAssets(config, { populateCache: true });
-    if ("serviceWorker" in navigator) {
-      const registration = await navigator.serviceWorker.getRegistration();
-      if (registration && registration.update) await registration.update();
-    }
+    await resetPageShellServiceWorker();
     await pruneOldShellCaches(String(config && config.shellCacheName || "").trim());
-    window.location.reload();
+    window.location.replace(pageReloadUrlWithBust());
   } catch (_) {
-    state.pageRefreshAvailable = false;
     state.pageRefreshReloading = false;
     state.pageRefreshPreparedConfig = null;
+    if (state.pageRefreshReason !== "reconnect" && state.pageRefreshReason !== "restart") {
+      state.pageRefreshAvailable = false;
+      state.pageRefreshReason = "";
+    }
     renderPageRefreshPrompt();
-    schedulePageRefreshCheck(5000, { force: true });
   }
 }
 
@@ -1448,11 +2862,28 @@ function restoreConnectionState(fallbackText = "Connected") {
   el.title = "";
 }
 
+function showComposerFastHint(enabled) {
+  const el = $("connectionState");
+  if (!el) return;
+  if (state.composerFastHintTimer) window.clearTimeout(state.composerFastHintTimer);
+  el.classList.remove("error");
+  el.textContent = enabled ? "Fast on" : "Fast off";
+  el.title = enabled ? "Fast mode enabled for the next turn" : "Fast mode disabled";
+  state.composerFastHintTimer = window.setTimeout(() => {
+    state.composerFastHintTimer = null;
+    restoreConnectionState();
+  }, 1600);
+}
+
 function clearReconnectTimers() {
   clearTimeout(state.reconnectNoticeTimer);
   clearTimeout(state.recoveryTimer);
+  clearTimeout(state.eventRetryTimer);
+  clearTimeout(state.eventFallbackPollTimer);
   state.reconnectNoticeTimer = null;
   state.recoveryTimer = null;
+  state.eventRetryTimer = null;
+  state.eventFallbackPollTimer = null;
 }
 
 function markActivity(label) {
@@ -1559,6 +2990,7 @@ function buildCurrentDraft() {
   };
   if (state.newThreadDraft) {
     draft.cwd = state.selectedCwd || "";
+    if (state.newThreadTitle) draft.threadTitle = state.newThreadTitle;
     if (state.newThreadModel && state.newThreadModel !== defaultNewThreadModel()) draft.model = state.newThreadModel;
     if (state.newThreadEffort && state.newThreadEffort !== defaultNewThreadEffort()) draft.effort = state.newThreadEffort;
     const permission = normalizePermissionModeValue(state.newThreadPermissionMode);
@@ -1617,14 +3049,20 @@ function saveCurrentDraftNow() {
   if (state.composerBusy) return;
   const key = currentDraftKey();
   if (!key) return;
+  writeCurrentDraftToKey(key);
+}
+
+function writeCurrentDraftToKey(key) {
+  const targetKey = String(key || "");
+  if (!targetKey) return;
   const map = readDraftMap();
   const draft = buildCurrentDraft();
   if (draftHasContent(draft)) {
-    map[key] = draft;
-    if (key.startsWith("new:")) draftStore.setTargetKey(key);
+    map[targetKey] = draft;
+    if (targetKey.startsWith("new:")) draftStore.setTargetKey(targetKey);
   } else {
-    delete map[key];
-    draftStore.clearTargetKeyIfMatches(key);
+    delete map[targetKey];
+    draftStore.clearTargetKeyIfMatches(targetKey);
   }
   writeDraftMap(map);
 }
@@ -1663,11 +3101,13 @@ function applyDraftRuntimeSelection(draft) {
   const effort = String(draft && draft.effort || "");
   const permission = normalizePermissionModeValue(draft && draft.permissionMode);
   if (state.newThreadDraft) {
+    state.newThreadTitle = String(draft && draft.threadTitle || "").trim();
     state.newThreadModel = model && state.modelOptions.includes(model) ? model : defaultNewThreadModel();
     state.newThreadEffort = effort && state.reasoningEffortOptions.includes(effort) ? effort : defaultNewThreadEffort();
     state.newThreadPermissionMode = permission || defaultNewThreadPermissionMode();
     return;
   }
+  state.newThreadTitle = "";
   state.composerModel = model && state.modelOptions.includes(model) ? model : "";
   state.composerEffort = effort && state.reasoningEffortOptions.includes(effort) ? effort : "";
   state.composerPermissionMode = permission && state.permissionModeOptions.includes(permission) ? permission : "";
@@ -1717,6 +3157,42 @@ function visibleWorkspaceKeys() {
   return new Set(state.workspaces.map((ws) => normalizeFsPath(ws.cwd)).filter(Boolean));
 }
 
+function basenameForFsPath(value) {
+  const parts = normalizeFsPath(value).split("\\").filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : "";
+}
+
+function visibleWorkspaceNames() {
+  return new Set(state.workspaces.map((ws) => basenameForFsPath(ws.cwd)).filter(Boolean));
+}
+
+function codexWorktreeRepoName(value) {
+  const normalized = normalizeFsPath(value);
+  const marker = "\\.codex\\worktrees\\";
+  const index = normalized.indexOf(marker);
+  if (index < 0) return "";
+  const parts = normalized.slice(index + marker.length).split("\\").filter(Boolean);
+  return parts.length >= 2 ? parts[1] : "";
+}
+
+function threadMatchesWorkspaceCwd(threadCwd, workspaceCwd) {
+  const threadKey = normalizeFsPath(threadCwd);
+  const workspaceKey = normalizeFsPath(workspaceCwd);
+  if (!workspaceKey) return true;
+  if (threadKey === workspaceKey) return true;
+  const repoName = codexWorktreeRepoName(threadCwd);
+  return Boolean(repoName && repoName === basenameForFsPath(workspaceCwd));
+}
+
+function threadMatchesVisibleWorkspace(threadCwd) {
+  const cwd = normalizeFsPath(threadCwd);
+  const keys = visibleWorkspaceKeys();
+  if (keys.size <= 0 || !cwd) return true;
+  if (keys.has(cwd)) return true;
+  const repoName = codexWorktreeRepoName(threadCwd);
+  return Boolean(repoName && visibleWorkspaceNames().has(repoName));
+}
+
 function isHiddenThread(thread) {
   if (!thread) return true;
   const status = statusText(thread.status).toLowerCase();
@@ -1727,9 +3203,8 @@ function isHiddenThread(thread) {
   if (/[/\\](archived|deleted|trash|removed)[_-]?sessions[/\\]/.test(location)) return true;
   if (/\.jsonl\.(bak|backup|old)(?:\b|[-_.])/.test(location)) return true;
   const cwd = normalizeFsPath(thread.cwd);
-  if (state.selectedCwd && cwd !== normalizeFsPath(state.selectedCwd)) return true;
-  const keys = visibleWorkspaceKeys();
-  if (keys.size > 0 && cwd && !keys.has(cwd)) return true;
+  if (state.selectedCwd && !threadMatchesWorkspaceCwd(thread.cwd, state.selectedCwd)) return true;
+  if (cwd && !threadMatchesVisibleWorkspace(thread.cwd)) return true;
   return false;
 }
 
@@ -1739,6 +3214,14 @@ function visibleThreads(threads = state.threads) {
 
 function pruneHiddenThreads() {
   state.threads = visibleThreads();
+}
+
+function updateThreadListStatus(threadId, status) {
+  const id = String(threadId || "");
+  if (!id) return;
+  const thread = state.threads.find((entry) => String(entry && entry.id || "") === id);
+  if (thread) thread.status = status;
+  if (state.currentThread && String(state.currentThread.id || "") === id) state.currentThread.status = status;
 }
 
 function isRunningStatus(status) {
@@ -1763,7 +3246,8 @@ function syncActiveTurnFromThread() {
   const turns = state.currentThread && Array.isArray(state.currentThread.turns)
     ? state.currentThread.turns
     : [];
-  const running = turns.slice().reverse().find((turn) => !isTurnComplete(turn) && isRunningStatus(turn.status));
+  const latest = turns.length ? turns[turns.length - 1] : null;
+  const running = latest && !isTurnComplete(latest) && isRunningStatus(latest.status) ? latest : null;
   state.activeTurnId = running ? running.id : "";
   const interrupt = $("interruptTurn");
   if (interrupt) interrupt.disabled = !state.activeTurnId;
@@ -1811,21 +3295,34 @@ function isContextCompactionItem(item) {
     || item.mobileCompactionStatus);
 }
 
-function isContextCompactionPending(item, turn = null) {
-  if (!item) return false;
-  if (isCompletedStatus(item.status)) return false;
-  const stateText = String(item.mobileCompactionStatus || "").toLowerCase();
-  if (/running|active|queued|processing|inprogress|in_progress|in-progress|pending|started/.test(stateText)) return true;
-  if (/completed|failed|cancel|error|interrupted/.test(stateText)) return false;
-  const itemStatus = statusText(item.status).toLowerCase();
-  if (/running|active|queued|processing|inprogress|in_progress|in-progress|pending|started/.test(itemStatus)) return true;
-  return Boolean(turn && isLiveTurn(turn) && isContextCompactionType(item.type));
+function contextCompactionStatusKind(value) {
+  const text = statusText(value).toLowerCase();
+  if (!text) return "";
+  if (/completed|failed|cancel|error|interrupted/.test(text)) return "complete";
+  if (/running|active|queued|processing|inprogress|in_progress|in-progress|pending|started/.test(text)) return "pending";
+  return "";
+}
+
+function canShowPendingContextCompaction(turn = null) {
+  return !turn || (isLatestTurn(turn) && isLiveTurn(turn));
+}
+
+function contextCompactionState(item, turn = null) {
+  if (!item) return "";
+  const itemKind = contextCompactionStatusKind(item.status);
+  const mobileKind = contextCompactionStatusKind(item.mobileCompactionStatus);
+  if (itemKind === "complete" || mobileKind === "complete" || item.mobileNotice === CONTEXT_COMPACTION_COMPLETE_NOTICE) return "complete";
+  if (itemKind === "pending" || mobileKind === "pending" || item.mobileNotice === CONTEXT_COMPACTION_PENDING_NOTICE) {
+    return canShowPendingContextCompaction(turn) ? "pending" : "";
+  }
+  return "";
 }
 
 function contextCompactionNotice(item, turn = null) {
-  return isContextCompactionPending(item, turn)
-    ? CONTEXT_COMPACTION_PENDING_NOTICE
-    : CONTEXT_COMPACTION_COMPLETE_NOTICE;
+  const stateText = contextCompactionState(item, turn);
+  if (stateText === "pending") return CONTEXT_COMPACTION_PENDING_NOTICE;
+  if (stateText === "complete") return CONTEXT_COMPACTION_COMPLETE_NOTICE;
+  return "";
 }
 
 function latestTurn() {
@@ -1833,6 +3330,12 @@ function latestTurn() {
     ? state.currentThread.turns
     : [];
   return turns.length ? turns[turns.length - 1] : null;
+}
+
+function turnById(turnId) {
+  const id = String(turnId || "");
+  if (!id || !state.currentThread || !Array.isArray(state.currentThread.turns)) return null;
+  return state.currentThread.turns.find((turn) => String(turn && turn.id || "") === id) || null;
 }
 
 function isIncompleteInterruptedTurn(turn) {
@@ -1850,6 +3353,24 @@ function shouldPollCurrentThread() {
   return Boolean(state.activeTurnId) || isRunningStatus(turn.status) || isIncompleteInterruptedTurn(turn);
 }
 
+function currentThreadListRowChanged() {
+  if (!state.currentThreadId || !state.currentThread) return false;
+  const row = threadById(state.currentThreadId);
+  if (!row) return false;
+  const rowUpdatedAt = threadUpdatedAtMs(row);
+  const detailUpdatedAt = threadUpdatedAtMs(state.currentThread);
+  if (rowUpdatedAt > 0 && rowUpdatedAt > detailUpdatedAt + 1000) return true;
+  const rowStatus = statusText(row.status);
+  const detailStatus = statusText(state.currentThread.status);
+  return Boolean(rowStatus && detailStatus && rowStatus !== detailStatus);
+}
+
+function currentThreadNeedsForegroundRefresh() {
+  if (!state.currentThreadId || !state.currentThread) return false;
+  if (state.currentThread.mobileLoading || state.currentThread.mobileLoadError) return true;
+  return shouldPollCurrentThread() || currentThreadListRowChanged();
+}
+
 function isLiveTurn(turn) {
   if (!turn || isTurnComplete(turn)) return false;
   return isRunningStatus(turn && turn.status) || isIncompleteInterruptedTurn(turn);
@@ -1862,8 +3383,33 @@ function isLatestTurn(turn) {
 function stableItemKey(turn, item, index = 0, prefix = "item") {
   const threadId = state.currentThreadId || (state.currentThread && state.currentThread.id) || "thread";
   const turnId = turn && (turn.id || turn.startedAt || "turn");
-  const itemId = item && (item.id || `${item.type || "item"}-${index}`);
+  let itemId = item && (item.id || `${item.type || "item"}-${index}`);
+  if (item && (item.type === "imageView" || item.type === "imageGeneration")) {
+    const imageSource = [
+      imageViewPath(item),
+      imageViewContentUrl(item),
+      imageViewUrl(item),
+    ].filter(Boolean).map(imageSourceSignature).join("|");
+    if (imageSource) itemId = `${itemId}|${stableTextHash(imageSource)}`;
+  }
   return [prefix, threadId, turnId, itemId].map((part) => String(part || "")).join("|");
+}
+
+function stableTextHash(value) {
+  const text = String(value || "");
+  let hash = 2166136261;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function stableOperationRenderKey(turn, item, index = 0) {
+  const threadId = state.currentThreadId || (state.currentThread && state.currentThread.id) || "thread";
+  const turnId = turn && (turn.id || turn.startedAt || "turn");
+  const groupKey = operationGroupKey(item) || `item:${item && (item.id || index)}`;
+  return ["live-operation", threadId, turnId, groupKey].map((part) => String(part || "")).join("|");
 }
 
 function stableTurnKey(turn, suffix = "") {
@@ -1883,191 +3429,89 @@ function entryAnimationClass(key, previousKeys) {
   return previousKeys && previousKeys.has(key) ? "" : " entry-animate";
 }
 
-function cleanupLeavingItems() {
-  const now = Date.now();
-  let needsRecheck = false;
-  for (const [key, value] of state.leavingItems.entries()) {
-    if (!value) {
-      state.leavingItems.delete(key);
-      continue;
-    }
-    if (value.keepUntilOutOfView) {
-      if (value.maxExpiresAt && value.maxExpiresAt <= now) {
-        state.leavingItems.delete(key);
-        continue;
-      }
-      if (value.minExpiresAt && value.minExpiresAt > now) {
-        needsRecheck = true;
-        continue;
-      }
-      const node = renderNodeByKey(value.renderKey || key);
-      if (node && isNodeInConversationViewport(node)) {
-        needsRecheck = true;
-        continue;
-      }
-      state.leavingItems.delete(key);
-      continue;
-    }
-    if (value.expiresAt <= now) state.leavingItems.delete(key);
-  }
-  if (needsRecheck) scheduleLeavingCleanup();
-}
-
-function leavingItemsForTurn(turn) {
-  cleanupLeavingItems();
-  const threadId = state.currentThreadId || (state.currentThread && state.currentThread.id) || "";
-  return Array.from(state.leavingItems.values())
-    .filter((value) => value.threadId === threadId && value.turnId === turn.id)
-    .map((value) => ({
-      html: value.html,
-      sourceIndex: Number.isFinite(value.sourceIndex) ? value.sourceIndex : Number.MAX_SAFE_INTEGER,
-      order: Number.isFinite(value.order) ? value.order : 0,
-    }));
-}
-
-function renderNodeByKey(key) {
-  const conversation = $("conversation");
-  if (!conversation || !key) return null;
-  return Array.from(conversation.querySelectorAll("[data-render-key]"))
-    .find((node) => node.dataset.renderKey === key) || null;
-}
-
-function liveOperationNodeForItem(item) {
-  const conversation = $("conversation");
-  if (!conversation || !item || !item.id) return null;
-  return Array.from(conversation.querySelectorAll(".live-operation"))
-    .find((node) => node.dataset.item === String(item.id)) || null;
-}
-
-function isNodeInConversationViewport(node) {
+function isNodeStartAboveConversationViewport(node) {
   const conversation = $("conversation");
   if (!conversation || !node) return false;
   const viewport = conversation.getBoundingClientRect();
   const rect = node.getBoundingClientRect();
-  const margin = 24;
-  return rect.bottom > viewport.top + margin && rect.top < viewport.bottom - margin;
-}
-
-function isNodeAboveConversationViewport(node) {
-  const conversation = $("conversation");
-  if (!conversation || !node) return false;
-  const viewport = conversation.getBoundingClientRect();
-  const rect = node.getBoundingClientRect();
-  return rect.bottom < viewport.top + 24;
-}
-
-function scheduleLeavingCleanup(delay = 1200) {
-  if (state.leavingCleanupTimer) return;
-  state.leavingCleanupTimer = setTimeout(() => {
-    state.leavingCleanupTimer = null;
-    scheduleRenderCurrentThread();
-  }, delay);
-}
-
-function trimRetainedOperationsForTurn(threadId, turnId, keepKey = "") {
-  const retained = Array.from(state.leavingItems.entries())
-    .filter(([, value]) => value
-      && value.keepUntilOutOfView
-      && value.threadId === threadId
-      && value.turnId === turnId)
-    .sort((a, b) => (Number(b[1].createdAt || 0) - Number(a[1].createdAt || 0)));
-  if (keepKey && MAX_RETAINED_OPERATIONS_PER_TURN <= 1) {
-    retained.forEach(([key]) => {
-      if (key !== keepKey) state.leavingItems.delete(key);
-    });
-    return;
-  }
-  retained.forEach(([key], index) => {
-    if (key === keepKey) return;
-    if (index >= MAX_RETAINED_OPERATIONS_PER_TURN) state.leavingItems.delete(key);
-  });
-}
-
-function rememberLeavingOperation(turn, item, index, options = {}) {
-  if (!turn || !item || !isLatestTurn(turn)) return;
-  const keepUntilOutOfView = Boolean(options.keepUntilOutOfView);
-  if (options.onlyIfInViewport && !isNodeInConversationViewport(liveOperationNodeForItem(item))) return;
-  const key = stableItemKey(turn, item, index, keepUntilOutOfView ? "retained-operation" : "leaving-operation");
-  if (state.leavingItems.has(key)) return;
-  const lines = operationSummaryLines(item);
-  const body = lines.length ? `<div class="operation-body">${escapeHtml(lines.join("\n"))}</div>` : "";
-  const status = statusText(item.status) || (item.completedAtMs ? "completed" : "running");
-  const title = operationTitle(item, status);
-  const type = item.type || "item";
-  const now = Date.now();
-  const transitionClass = keepUntilOutOfView ? "retained-operation" : "entry-leave";
-  const threadId = state.currentThreadId || (state.currentThread && state.currentThread.id) || "";
-  const turnId = turn.id;
-  state.leavingItems.set(key, {
-    threadId,
-    turnId,
-    sourceIndex: index,
-    order: 0,
-    renderKey: key,
-    keepUntilOutOfView,
-    createdAt: now,
-    minExpiresAt: keepUntilOutOfView ? now + 450 : 0,
-    maxExpiresAt: keepUntilOutOfView ? now + 30000 : 0,
-    expiresAt: now + (keepUntilOutOfView ? 30000 : 180),
-    html: `<section class="item live-operation ${transitionClass} ${isCompletedStatus(status) ? "completed" : ""} ${escapeHtml(type)}" data-item="${escapeHtml(item.id || "")}" data-render-key="${escapeHtml(key)}">
-    <div class="item-head"><span>${escapeHtml(title)}</span><span>${escapeHtml(status)}</span></div>
-    ${body}
-  </section>`,
-  });
-  if (keepUntilOutOfView) trimRetainedOperationsForTurn(threadId, turnId, key);
-  setTimeout(() => scheduleRenderCurrentThread(), keepUntilOutOfView ? 480 : 190);
-}
-
-function visibleOperationIndex(turn) {
-  if (!isLatestTurn(turn) || !isLiveTurn(turn)) return -1;
-  const items = Array.isArray(turn.items) ? turn.items : [];
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    if (isOperationalItem(items[index])) return index;
-  }
-  return -1;
-}
-
-function latestVisibleOperationItem(turn) {
-  const index = visibleOperationIndex(turn);
-  if (index < 0) return null;
-  const item = turn && Array.isArray(turn.items) ? turn.items[index] : null;
-  return item ? { item, index } : null;
-}
-
-function visibleNonOperationalItemsForTurn(turn) {
-  return (turn.items || []).filter((item) => !isReasoningItem(item) && !isOperationalItem(item));
+  return rect.top < viewport.top + 24;
 }
 
 function visibleItemsForTurn(turn) {
-  const operation = latestVisibleOperationItem(turn);
-  return (turn.items || []).map((item, index) => {
-    if (!item || isReasoningItem(item)) return null;
-    if (isOperationalItem(item) && (!operation || operation.item !== item)) return null;
-    return { item, sourceIndex: index };
-  }).filter(Boolean);
+  const showOperations = isLatestTurn(turn) && isLiveTurn(turn);
+  const visible = [];
+  let latestOperationEntry = null;
+  const contextEntryByKey = new Map();
+  (turn.items || []).forEach((item, index) => {
+    if (!item || isReasoningItem(item)) return;
+    if (isContextCompactionItem(item)) {
+      const notice = contextCompactionNotice(item, turn);
+      if (!notice) return;
+      const groupKey = "context-compaction";
+      const existing = contextEntryByKey.get(groupKey);
+      if (existing) visible[existing.visibleIndex] = null;
+      contextEntryByKey.set(groupKey, { visibleIndex: visible.length });
+      visible.push({ item, sourceIndex: index });
+      return;
+    }
+    if (isOperationalItem(item)) {
+      if (!showOperations) return;
+      if (latestOperationEntry) visible[latestOperationEntry.visibleIndex] = null;
+      latestOperationEntry = { visibleIndex: visible.length, sourceIndex: index };
+      visible.push({ item, sourceIndex: index });
+      return;
+    }
+    visible.push({ item, sourceIndex: index });
+  });
+  return visible.filter(Boolean);
 }
 
-function hasVisibleNonOperationAfterIndex(turn, sourceIndex) {
-  const items = turn && Array.isArray(turn.items) ? turn.items : [];
-  for (let index = sourceIndex + 1; index < items.length; index += 1) {
-    const item = items[index];
-    if (item && !isOperationalItem(item) && !isReasoningItem(item) && itemVisibleWeight(item) > 0) return true;
-  }
-  return false;
-}
-
-function visibleItemSignature(item) {
+function visibleItemSignature(item, turn = null) {
   if (!item || isReasoningItem(item)) return null;
+  if (isContextCompactionItem(item)) {
+    const notice = contextCompactionNotice(item, turn);
+    if (!notice) return null;
+    return {
+      id: item.id || "",
+      type: item.type || "",
+      status: statusText(item.status),
+      mobileCompactionStatus: item.mobileCompactionStatus || "",
+      mobileNotice: item.mobileNotice || "",
+      notice,
+    };
+  }
   if (isOperationalItem(item)) {
     return {
       id: item.id || "",
       type: item.type || "",
       status: statusText(item.status),
+      startedAtMs: item.startedAtMs || item.startedAt || item.started_at_ms || item.started_at || "",
+      completedAtMs: item.completedAtMs || item.completedAt || item.completed_at_ms || item.completed_at || "",
+      durationMs: item.durationMs || item.duration_ms || item.elapsedMs || item.elapsed_ms || "",
       command: item.command || "",
       fileNames: Array.isArray(item.fileNames) ? item.fileNames : [],
       tool: item.tool || "",
       server: item.server || "",
       namespace: item.namespace || "",
+      detail: operationDetailText(item),
+    };
+  }
+  if (item.type === "turnUsageSummary") {
+    return {
+      id: item.id || "",
+      type: item.type || "",
+      status: statusText(item.status),
+      mobileUsageSummary: item.mobileUsageSummary || {},
+    };
+  }
+  if (item.type === "imageView") {
+    return {
+      id: item.id || "",
+      type: item.type || "",
+      status: statusText(item.status),
+      path: imageViewPath(item),
+      contentUrl: imageSourceSignature(imageViewContentUrl(item)),
+      url: imageSourceSignature(imageViewUrl(item)),
     };
   }
   return {
@@ -2084,12 +3528,12 @@ function visibleItemSignature(item) {
 function inputContentSignature(content) {
   return (content || []).map((part) => {
     if (!part || typeof part !== "object") return String(part || "");
-    if (part.type === "text") return { type: "text", text: part.text || "" };
+    if (isInputTextPart(part)) return { type: "text", text: inputTextValue(part) };
     if (isInputImagePart(part)) {
       return {
         type: part.type || "image",
         path: part.path || "",
-        url: imageSourceSignature(part.url || part.image_url || ""),
+        url: imageSourceSignature(imageUrlValue(part)),
       };
     }
     return compactStructuredForSignature(part);
@@ -2130,6 +3574,24 @@ function isMuxUserMessage(item) {
   return Boolean(item && item.type === "userMessage" && /^mux-user-/.test(String(item.id || "")));
 }
 
+function isOptimisticUserMessage(item) {
+  return Boolean(item && item.type === "userMessage" && (item.mobilePendingSubmission || /^local-user-/.test(String(item.id || "")) || isMuxUserMessage(item)));
+}
+
+function isTurnUsageSummaryItem(item) {
+  return Boolean(item && item.type === "turnUsageSummary");
+}
+
+function dedupeTurnUsageSummaryItems(items) {
+  if (!Array.isArray(items)) return [];
+  let lastSummaryIndex = -1;
+  items.forEach((item, index) => {
+    if (isTurnUsageSummaryItem(item)) lastSummaryIndex = index;
+  });
+  if (lastSummaryIndex < 0) return items;
+  return items.filter((item, index) => !isTurnUsageSummaryItem(item) || index === lastSummaryIndex);
+}
+
 function normalizeComparableText(value) {
   return String(value || "").replace(/\s+/g, " ").trim();
 }
@@ -2139,10 +3601,15 @@ function userMessageComparableParts(item) {
   if (!item || item.type !== "userMessage") return result;
   const textParts = [];
   const paths = [];
-  for (const part of item.content || []) {
+  if (typeof item.text === "string") textParts.push(item.text);
+  if (typeof item.message === "string") textParts.push(item.message);
+  const contentParts = Array.isArray(item.content)
+    ? item.content
+    : (typeof item.content === "string" ? [{ type: "text", text: item.content }] : []);
+  for (const part of contentParts) {
     if (!part || typeof part !== "object") continue;
-    if (part.type === "text") {
-      const split = splitAttachmentSummaryText(part.text || "");
+    if (isInputTextPart(part)) {
+      const split = splitAttachmentSummaryText(inputTextValue(part));
       if (split.text) textParts.push(split.text);
       for (const attachment of split.attachments) {
         if (attachment.path) paths.push(normalizeFsPath(attachment.path));
@@ -2150,6 +3617,10 @@ function userMessageComparableParts(item) {
       continue;
     }
     if (part.path) paths.push(normalizeFsPath(part.path));
+    else if (isInputImagePart(part)) {
+      const url = imageUrlValue(part);
+      if (url && !/^data:image\//i.test(url)) paths.push(normalizeFsPath(url));
+    }
   }
   result.text = normalizeComparableText(textParts.join("\n"));
   result.paths = [...new Set(paths.filter(Boolean))].sort();
@@ -2159,6 +3630,19 @@ function userMessageComparableParts(item) {
 function userMessagePathOverlap(left, right) {
   return left.paths.length > 0 && right.paths.length > 0
     && left.paths.some((pathValue) => right.paths.includes(pathValue));
+}
+
+function comparablePathName(pathValue) {
+  const text = String(pathValue || "").split(/[?#]/)[0];
+  const parts = normalizeFsPath(text).split("\\").filter(Boolean);
+  return parts[parts.length - 1] || "";
+}
+
+function userMessagePathNameOverlap(left, right) {
+  if (!left.paths.length || !right.paths.length) return false;
+  const leftNames = new Set(left.paths.map(comparablePathName).filter(Boolean));
+  if (!leftNames.size) return false;
+  return right.paths.some((pathValue) => leftNames.has(comparablePathName(pathValue)));
 }
 
 function userMessageSpecificity(item) {
@@ -2171,10 +3655,22 @@ function userMessagesLikelySame(left, right) {
   const a = userMessageComparableParts(left);
   const b = userMessageComparableParts(right);
   if (a.text && b.text && a.text === b.text) {
+    if (isOptimisticUserMessage(left) || isOptimisticUserMessage(right)) return true;
     if (!a.paths.length && !b.paths.length) return true;
     return userMessagePathOverlap(a, b);
   }
+  if ((isOptimisticUserMessage(left) || isOptimisticUserMessage(right))
+    && userMessagePathNameOverlap(a, b)
+    && (!a.text || !b.text || a.text === b.text)) return true;
   return userMessagePathOverlap(a, b) && (!a.text || !b.text || a.text === b.text);
+}
+
+function userMessagesCanShadow(left, right) {
+  return Boolean(left && right
+    && left.type === "userMessage"
+    && right.type === "userMessage"
+    && (isOptimisticUserMessage(left) || isOptimisticUserMessage(right))
+    && userMessagesLikelySame(left, right));
 }
 
 function hasMatchingIncomingUserMessage(existingItem, incomingItems) {
@@ -2182,7 +3678,7 @@ function hasMatchingIncomingUserMessage(existingItem, incomingItems) {
   return (incomingItems || []).some((incomingItem) => incomingItem
     && incomingItem.id !== existingItem.id
     && incomingItem.type === "userMessage"
-    && userMessagesLikelySame(existingItem, incomingItem));
+    && userMessagesCanShadow(existingItem, incomingItem));
 }
 
 function hasMatchingRealUserMessage(item, items) {
@@ -2191,11 +3687,75 @@ function hasMatchingRealUserMessage(item, items) {
     && candidate.id !== item.id
     && candidate.type === "userMessage"
     && !isMuxUserMessage(candidate)
-    && userMessagesLikelySame(candidate, item));
+    && userMessagesCanShadow(candidate, item));
 }
 
 function removeShadowedMuxUserMessages(items) {
   return (items || []).filter((item) => !hasMatchingRealUserMessage(item, items));
+}
+
+function userMessageShadowPriority(item) {
+  if (!item || item.type !== "userMessage") return 0;
+  if (/^local-user-/.test(String(item.id || ""))) return 1;
+  if (isMuxUserMessage(item) || item.mobilePendingSubmission) return 2;
+  return 3;
+}
+
+function mergeLikelySameUserMessage(existingItem, incomingItem) {
+  const existingPriority = userMessageShadowPriority(existingItem);
+  const incomingPriority = userMessageShadowPriority(incomingItem);
+  const merged = mergeItemPreservingVisibleFields(existingItem, incomingItem);
+  const preferred = incomingPriority >= existingPriority ? incomingItem : existingItem;
+  if (preferred && preferred.id) merged.id = preferred.id;
+  if (preferred && preferred.clientSubmissionId) merged.clientSubmissionId = preferred.clientSubmissionId;
+  if (preferred && preferred.startedAtMs && !merged.startedAtMs) merged.startedAtMs = preferred.startedAtMs;
+  if (preferred && !isOptimisticUserMessage(preferred)) {
+    delete merged.mobilePendingSubmission;
+    delete merged.clientSubmissionId;
+  }
+  if (incomingPriority > existingPriority && incomingPriority >= 3) {
+    if (Array.isArray(incomingItem.content)) merged.content = incomingItem.content;
+    if (typeof incomingItem.text === "string") merged.text = incomingItem.text;
+    if (typeof incomingItem.message === "string") merged.message = incomingItem.message;
+  }
+  return merged;
+}
+
+function dedupeLikelySameUserMessages(items) {
+  const out = [];
+  for (const item of items || []) {
+    if (item && item.type === "userMessage") {
+      const existingIndex = out.findIndex((candidate) => userMessagesCanShadow(candidate, item));
+      if (existingIndex >= 0) {
+        out[existingIndex] = mergeLikelySameUserMessage(out[existingIndex], item);
+        continue;
+      }
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+function normalizeThreadVisibleUserMessages(thread) {
+  if (!thread || !Array.isArray(thread.turns)) return thread;
+  for (const turn of thread.turns) {
+    if (!turn || !Array.isArray(turn.items)) continue;
+    turn.items = removeShadowedMuxUserMessages(dedupeLikelySameUserMessages(turn.items));
+  }
+  const durableUserMessages = [];
+  for (const turn of thread.turns) {
+    const items = Array.isArray(turn && turn.items) ? turn.items : [];
+    for (const item of items) {
+      if (item && item.type === "userMessage" && !isOptimisticUserMessage(item)) durableUserMessages.push(item);
+    }
+  }
+  if (!durableUserMessages.length) return thread;
+  for (const turn of thread.turns) {
+    if (!turn || !Array.isArray(turn.items)) continue;
+    turn.items = turn.items.filter((item) => !(isOptimisticUserMessage(item)
+      && durableUserMessages.some((realItem) => realItem.id !== item.id && userMessagesCanShadow(realItem, item))));
+  }
+  return thread;
 }
 
 function comparableVisibleTextItem(item) {
@@ -2231,7 +3791,12 @@ function mergeItemPreservingVisibleFields(existingItem, incomingItem) {
   if (typeof existingItem.text === "string") merged.text = existingItem.text;
   if (Array.isArray(existingItem.content)) merged.content = existingItem.content;
   if (Array.isArray(existingItem.summary)) merged.summary = existingItem.summary;
-  if (existingItem.mobileNotice) merged.mobileNotice = existingItem.mobileNotice;
+  if (isContextCompactionItem(existingItem) || isContextCompactionItem(incomingItem)) {
+    if (!Object.prototype.hasOwnProperty.call(incomingItem, "mobileNotice")) delete merged.mobileNotice;
+    if (!Object.prototype.hasOwnProperty.call(incomingItem, "mobileCompactionStatus")) delete merged.mobileCompactionStatus;
+  } else if (existingItem.mobileNotice) {
+    merged.mobileNotice = existingItem.mobileNotice;
+  }
   if (isOperationalItem(existingItem)) {
     if (existingItem.command) merged.command = existingItem.command;
     if (Array.isArray(existingItem.fileNames)) merged.fileNames = existingItem.fileNames;
@@ -2242,19 +3807,49 @@ function mergeItemPreservingVisibleFields(existingItem, incomingItem) {
   return merged;
 }
 
+function mergeVisibleTextItemPreservingRenderIdentity(existingItem, incomingItem) {
+  const merged = mergeItemPreservingVisibleFields(existingItem, incomingItem);
+  if (!existingItem || !incomingItem || !merged || !visibleTextItemsLikelySame(existingItem, incomingItem)) return merged;
+  if (existingItem.id) merged.id = existingItem.id;
+  if (existingItem.startedAtMs && !incomingItem.startedAtMs) merged.startedAtMs = existingItem.startedAtMs;
+  return merged;
+}
+
 function mergeItemsPreservingLocalVisible(existingItems, incomingItems, preserveLocalVisible = false) {
   const incomingById = new Map((incomingItems || [])
     .filter((item) => item && item.id)
     .map((item) => [item.id, item]));
   const added = new Set();
+  const addedIncomingItems = new Set();
   const merged = [];
   for (const existingItem of existingItems || []) {
     if (!existingItem) continue;
     const id = existingItem.id;
     if (id && incomingById.has(id)) {
-      merged.push(mergeItemPreservingVisibleFields(existingItem, incomingById.get(id)));
+      const incomingMatch = incomingById.get(id);
+      merged.push(userMessagesCanShadow(existingItem, incomingMatch)
+        ? mergeLikelySameUserMessage(existingItem, incomingMatch)
+        : mergeItemPreservingVisibleFields(existingItem, incomingMatch));
       added.add(id);
+      addedIncomingItems.add(incomingMatch);
     } else if (hasMatchingIncomingVisibleItem(existingItem, incomingItems)) {
+      const incomingUserMatch = (incomingItems || []).find((incomingItem) => incomingItem
+        && incomingItem.id !== id
+        && incomingItem.type === "userMessage"
+        && existingItem.type === "userMessage"
+        && userMessagesCanShadow(existingItem, incomingItem));
+      const incomingTextMatch = incomingUserMatch
+        ? null
+        : (incomingItems || []).find((incomingItem) => visibleTextItemsLikelySame(existingItem, incomingItem));
+      if (incomingUserMatch) {
+        merged.push(mergeLikelySameUserMessage(existingItem, incomingUserMatch));
+        if (incomingUserMatch.id) added.add(incomingUserMatch.id);
+        addedIncomingItems.add(incomingUserMatch);
+      } else if (incomingTextMatch) {
+        merged.push(mergeVisibleTextItemPreservingRenderIdentity(existingItem, incomingTextMatch));
+        if (incomingTextMatch.id) added.add(incomingTextMatch.id);
+        addedIncomingItems.add(incomingTextMatch);
+      }
       if (id) added.add(id);
     } else if (shouldPreserveLocalOnlyItem(existingItem, preserveLocalVisible)) {
       merged.push(existingItem);
@@ -2263,12 +3858,22 @@ function mergeItemsPreservingLocalVisible(existingItems, incomingItems, preserve
   }
   for (const incomingItem of incomingItems || []) {
     if (!incomingItem) continue;
+    if (addedIncomingItems.has(incomingItem)) continue;
     if (incomingItem.id && added.has(incomingItem.id)) continue;
     if (hasMatchingRealUserMessage(incomingItem, merged) || hasMatchingRealUserMessage(incomingItem, incomingItems)) continue;
+    if (incomingItem.type === "userMessage") {
+      const existingUserIndex = merged.findIndex((existingItem) => userMessagesCanShadow(existingItem, incomingItem));
+      if (existingUserIndex >= 0) {
+        merged[existingUserIndex] = mergeLikelySameUserMessage(merged[existingUserIndex], incomingItem);
+        if (incomingItem.id) added.add(incomingItem.id);
+        addedIncomingItems.add(incomingItem);
+        continue;
+      }
+    }
     merged.push(incomingItem);
     if (incomingItem.id) added.add(incomingItem.id);
   }
-  return removeShadowedMuxUserMessages(merged);
+  return dedupeTurnUsageSummaryItems(removeShadowedMuxUserMessages(dedupeLikelySameUserMessages(merged)));
 }
 
 function mergeTurnPreservingVisibleItems(existingTurn, incomingTurn) {
@@ -2286,46 +3891,8 @@ function mergeTurnPreservingVisibleItems(existingTurn, incomingTurn) {
   return merged;
 }
 
-function turnOrderMs(turn) {
-  const raw = turn && (turn.startedAtMs || turn.completedAtMs || turn.startedAt || turn.completedAt);
-  const numeric = Number(raw);
-  if (Number.isFinite(numeric) && numeric > 0) return numeric > 10_000_000_000 ? numeric : numeric * 1000;
-  const parsed = Date.parse(String(raw || ""));
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function compareTurnsChronologically(left, right) {
-  const leftMs = turnOrderMs(left);
-  const rightMs = turnOrderMs(right);
-  if (leftMs && rightMs && leftMs !== rightMs) return leftMs - rightMs;
-  return String((left && left.id) || "").localeCompare(String((right && right.id) || ""));
-}
-
-function sortTurnsChronologically(turns) {
-  return (turns || []).slice().sort(compareTurnsChronologically);
-}
-
-function mergeTurnLists(existingTurns, incomingTurns) {
-  const byId = new Map();
-  const anonymous = [];
-  for (const turn of existingTurns || []) {
-    if (!turn) continue;
-    if (turn.id) byId.set(turn.id, turn);
-    else anonymous.push(turn);
-  }
-  for (const turn of incomingTurns || []) {
-    if (!turn) continue;
-    if (!turn.id) {
-      anonymous.push(turn);
-      continue;
-    }
-    byId.set(turn.id, byId.has(turn.id) ? mergeTurnPreservingVisibleItems(byId.get(turn.id), turn) : turn);
-  }
-  return sortTurnsChronologically([...anonymous, ...byId.values()]);
-}
-
 function mergeThreadPreservingVisibleItems(existingThread, incomingThread) {
-  if (!existingThread || !incomingThread || existingThread.id !== incomingThread.id) return incomingThread;
+  if (!existingThread || !incomingThread || existingThread.id !== incomingThread.id) return normalizeThreadVisibleUserMessages(incomingThread);
   const existingTurns = Array.isArray(existingThread.turns) ? existingThread.turns : [];
   const incomingTurns = Array.isArray(incomingThread.turns) ? incomingThread.turns : null;
   const existingById = new Map(existingTurns.map((turn) => [turn.id, turn]));
@@ -2355,23 +3922,59 @@ function mergeThreadPreservingVisibleItems(existingThread, incomingThread) {
   if (!Object.prototype.hasOwnProperty.call(incomingThread, "mobileReadWarning")) {
     delete merged.mobileReadWarning;
   }
-  if (!incomingTurns) return merged;
-  if (existingThread.mobileHistoryExpanded) {
-    merged.turns = mergeTurnLists(existingTurns, incomingTurns);
-    return merged;
-  }
+  if (!incomingTurns) return normalizeThreadVisibleUserMessages(merged);
   merged.turns = incomingTurns.map((incomingTurn) => {
     const existingTurn = existingById.get(incomingTurn.id);
     return existingTurn ? mergeTurnPreservingVisibleItems(existingTurn, incomingTurn) : incomingTurn;
   });
   const incomingIds = new Set(merged.turns.map((turn) => turn && turn.id).filter(Boolean));
+  const latestIncoming = merged.turns.length ? merged.turns[merged.turns.length - 1] : null;
+  const preserveExpandedHistory = Boolean(existingThread.mobileHistoryExpanded)
+    && (/turns-list/i.test(String(incomingThread.mobileReadMode || ""))
+      || Boolean(incomingThread.mobileOlderTurnsCursor)
+      || Number(incomingThread.mobileOmittedTurnCount || 0) > 0);
+  let preservedExpandedTurnCount = 0;
   for (const existingTurn of existingTurns) {
     if (!existingTurn || incomingIds.has(existingTurn.id)) continue;
+    if (preserveExpandedHistory) {
+      merged.turns.push(existingTurn);
+      preservedExpandedTurnCount += 1;
+      continue;
+    }
+    if (turnIsSupersededBy(existingTurn, latestIncoming)) continue;
     if (existingTurn.id === state.activeTurnId || (!isTurnComplete(existingTurn) && turnVisibleWeight(existingTurn) > 0)) {
       merged.turns.push(existingTurn);
     }
   }
-  return merged;
+  if (preserveExpandedHistory) {
+    merged.mobileHistoryExpanded = true;
+    merged.turns = sortTurnsForDisplay(merged.turns).slice(-MAX_EXPANDED_VISIBLE_TURNS);
+    if (preservedExpandedTurnCount > 0) {
+      merged.mobileOmittedTurnCount = Math.max(0, Number(merged.mobileOmittedTurnCount || 0) - preservedExpandedTurnCount);
+    }
+  }
+  return normalizeThreadVisibleUserMessages(merged);
+}
+
+function turnOrderMs(turn) {
+  if (!turn) return 0;
+  return numericTimestampMs(turn.completedAtMs)
+    || numericTimestampMs(turn.completedAt)
+    || numericTimestampMs(turn.completed_at_ms)
+    || numericTimestampMs(turn.completed_at)
+    || numericTimestampMs(turn.startedAtMs)
+    || numericTimestampMs(turn.startedAt)
+    || numericTimestampMs(turn.started_at_ms)
+    || numericTimestampMs(turn.started_at)
+    || 0;
+}
+
+function turnIsSupersededBy(turn, newerTurn) {
+  if (!turn || !newerTurn || turn.id === newerTurn.id) return false;
+  const left = turnOrderMs(turn);
+  const right = turnOrderMs(newerTurn);
+  if (left && right) return right > left;
+  return isTurnComplete(newerTurn) && !isTurnComplete(turn);
 }
 
 function approvalThreadId(request) {
@@ -2424,67 +4027,48 @@ function approvalRequestsSignature(threadId) {
   }));
 }
 
-function visibleTurnLimit(thread) {
-  const configured = Number(thread && thread.mobileVisibleTurnCount);
-  return Math.max(MAX_VISIBLE_TURNS, Number.isFinite(configured) ? Math.floor(configured) : MAX_VISIBLE_TURNS);
+function threadTaskCardsForThread(thread) {
+  const cards = Array.isArray(thread && thread.threadTaskCards) ? thread.threadTaskCards : [];
+  return cards
+    .filter((card) => String(card && card.status || "") === "pending")
+    .filter((card) => String(card && card.threadRole || "") === "target")
+    .slice()
+    .sort((a, b) => Number(b && b.updatedAt ? Date.parse(b.updatedAt) : 0) - Number(a && a.updatedAt ? Date.parse(a.updatedAt) : 0));
 }
 
-function visibleTurnsForThread(thread) {
-  return (thread && Array.isArray(thread.turns) ? thread.turns : []).slice(-visibleTurnLimit(thread));
-}
-
-function hiddenLoadedTurnCount(thread) {
-  const turns = thread && Array.isArray(thread.turns) ? thread.turns : [];
-  return Math.max(0, turns.length - visibleTurnsForThread(thread).length);
-}
-
-function loadedHistoryCanExpand(thread) {
-  return hiddenLoadedTurnCount(thread) > 0;
-}
-
-function olderTurnsCursorFromThread(thread) {
-  if (thread && thread.mobileOlderTurnsCursor) return String(thread.mobileOlderTurnsCursor);
-  const turns = thread && Array.isArray(thread.turns) ? thread.turns.filter((turn) => turn && turn.id) : [];
-  if (!turns.length) return "";
-  return JSON.stringify({ turnId: String(turns[0].id), includeAnchor: false });
-}
-
-function olderHistoryCanFetch(thread) {
-  if (!thread || thread.mobileHistoryExhausted) return false;
-  if (thread.mobileOlderTurnsCursor) return true;
-  if (thread.mobileHasOlderTurns) return true;
-  if (Number(thread.mobileOmittedTurnCount || 0) > 0) return true;
-  return false;
-}
-
-function olderHistoryCanLoad(thread) {
-  return loadedHistoryCanExpand(thread) || olderHistoryCanFetch(thread);
+function threadTaskCardsSignature(thread) {
+  return threadTaskCardsForThread(thread).map((card) => ({
+    id: card.id,
+    status: card.status,
+    updatedAt: card.updatedAt,
+    threadRole: card.threadRole,
+    replyCardId: card.replyCardId || "",
+    injectedTurnId: card.injectedTurnId || "",
+  }));
 }
 
 function conversationRenderSignature(thread) {
   if (!thread) return "home";
   if (thread.mobileLoadError) return `load-error|${state.currentThreadId || thread.id || ""}|${thread.mobileLoadError}`;
   if (thread.mobileLoading) return `loading|${state.currentThreadId || thread.id || ""}`;
-  cleanupLeavingItems();
-  const turns = visibleTurnsForThread(thread);
+  const turns = (thread.turns || []).slice(-maxVisibleTurnsForThread(thread));
   const omitted = Number(thread.mobileOmittedTurnCount || 0) + Math.max(0, (thread.turns || []).length - turns.length);
-  const leavingKeys = Array.from(state.leavingItems.entries())
-    .filter(([, value]) => value && value.threadId === (state.currentThreadId || thread.id || ""))
-    .map(([key]) => key)
-    .sort();
   const payload = {
     threadId: state.currentThreadId || thread.id || "",
+    imageAuthVersion: Number(state.imageAuthVersion || 0),
+    pluginRefreshPendingNotice: String(state.pluginRefreshPendingNotice || ""),
     rolloutSizeBytes: rolloutSizeBytes(thread),
     rolloutWarning: isRolloutOverThreshold(thread),
     rolloutWarningDismissed: isRolloutWarningDismissed(thread),
     rolloutWarningThresholdBytes: rolloutThresholdBytes(thread),
     omitted,
-    visibleTurnLimit: visibleTurnLimit(thread),
-    olderHistoryCanLoad: olderHistoryCanLoad(thread),
-    historyLoading: Boolean(thread.mobileHistoryLoading),
-    historyError: thread.mobileHistoryError || "",
-    leavingKeys,
+    olderTurnsCursor: threadTurnsCursorSignature(thread.mobileOlderTurnsCursor),
+    historyExpanded: Boolean(thread.mobileHistoryExpanded),
+    historyBusy: Boolean(state.threadHistoryBusy),
+    historyError: String(state.threadHistoryError || ""),
+    goal: threadGoalSignature(thread),
     approvals: approvalRequestsSignature(state.currentThreadId || thread.id || ""),
+    taskCards: threadTaskCardsSignature(thread),
     turns: turns.map((turn) => {
       const timerShowsStatus = isLatestTurn(turn) && (isLiveTurn(turn) || turnFinalSeconds(turn) != null);
       return {
@@ -2493,29 +4077,12 @@ function conversationRenderSignature(thread) {
         durationMs: timerShowsStatus ? "" : (turn.durationMs || ""),
         items: visibleItemsForTurn(turn).map((entry) => ({
           sourceIndex: entry.sourceIndex,
-          item: visibleItemSignature(entry.item),
+          item: visibleItemSignature(entry.item, turn),
         })).filter((entry) => entry.item),
       };
     }),
   };
   return JSON.stringify(payload);
-}
-
-function removeOperationalItemsFromTurn(turn) {
-  if (!turn || !Array.isArray(turn.items)) return;
-  let visibleIndex = visibleOperationIndex(turn);
-  if (visibleIndex < 0 && isLatestTurn(turn) && !isLiveTurn(turn)) {
-    for (let index = turn.items.length - 1; index >= 0; index -= 1) {
-      if (isOperationalItem(turn.items[index])) {
-        visibleIndex = index;
-        break;
-      }
-    }
-  }
-  turn.items.forEach((item, index) => {
-    if (index === visibleIndex && isOperationalItem(item)) rememberLeavingOperation(turn, item, index);
-  });
-  turn.items = turn.items.filter((item) => !isOperationalItem(item));
 }
 
 function isPathLikeValue(value) {
@@ -2574,11 +4141,12 @@ function currentLiveTurn() {
   const turns = state.currentThread && Array.isArray(state.currentThread.turns)
     ? state.currentThread.turns
     : [];
+  const latest = turns.length ? turns[turns.length - 1] : null;
   if (state.activeTurnId) {
-    const active = turns.find((turn) => turn.id === state.activeTurnId);
+    const active = latest && latest.id === state.activeTurnId ? latest : null;
     if (active && isLiveTurn(active)) return active;
   }
-  return turns.slice().reverse().find((turn) => isLiveTurn(turn)) || null;
+  return latest && isLiveTurn(latest) ? latest : null;
 }
 
 function turnElapsedSeconds(turn) {
@@ -2618,6 +4186,7 @@ function updateTurnTimer() {
   const el = $("turnTimer");
   if (!el) return;
   updateComposerHeightVar();
+  updateOperationDurationBadges();
   const turn = currentLiveTurn();
   if (!turn) {
     const latest = latestTurn();
@@ -2649,6 +4218,74 @@ function updateTickTimer() {
     state.nowMs = Date.now();
     updateTurnTimer();
   }, 1000);
+}
+
+function operationStartedAtMs(item) {
+  return numericTimestampMs(item && item.startedAtMs)
+    || numericTimestampMs(item && item.startedAt)
+    || numericTimestampMs(item && item.started_at_ms)
+    || numericTimestampMs(item && item.started_at)
+    || numericTimestampMs(item && item.createdAtMs)
+    || numericTimestampMs(item && item.createdAt)
+    || numericTimestampMs(item && item.timestampMs)
+    || numericTimestampMs(item && item.timestamp);
+}
+
+function operationCompletedAtMs(item) {
+  return numericTimestampMs(item && item.completedAtMs)
+    || numericTimestampMs(item && item.completedAt)
+    || numericTimestampMs(item && item.completed_at_ms)
+    || numericTimestampMs(item && item.completed_at);
+}
+
+function operationExplicitDurationMs(item) {
+  const value = Number((item && (item.durationMs || item.duration_ms || item.elapsedMs || item.elapsed_ms)) || 0);
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function operationDurationData(item, status = "") {
+  const explicitMs = operationExplicitDurationMs(item);
+  const startedMs = operationStartedAtMs(item);
+  const completedMs = operationCompletedAtMs(item);
+  let durationMs = explicitMs;
+  if (!durationMs && startedMs) {
+    const endMs = completedMs || (isCompletedStatus(status) ? 0 : state.nowMs);
+    if (endMs > startedMs) durationMs = endMs - startedMs;
+  }
+  if (!durationMs) return null;
+  const seconds = Math.max(0, Math.round(durationMs / 1000));
+  return {
+    text: formatElapsedTime(seconds),
+    startedMs,
+    completedMs,
+    durationMs: explicitMs,
+  };
+}
+
+function operationDurationAttrs(data) {
+  return [
+    `data-started-ms="${escapeHtml(data.startedMs || "")}"`,
+    `data-completed-ms="${escapeHtml(data.completedMs || "")}"`,
+    `data-duration-ms="${escapeHtml(data.durationMs || "")}"`,
+  ].join(" ");
+}
+
+function updateOperationDurationBadges(root = document) {
+  const badges = root.querySelectorAll ? root.querySelectorAll(".operation-duration") : [];
+  badges.forEach((badge) => {
+    const explicitMs = Number(badge.dataset.durationMs || 0);
+    const startedMs = Number(badge.dataset.startedMs || 0);
+    const completedMs = Number(badge.dataset.completedMs || 0);
+    let durationMs = Number.isFinite(explicitMs) && explicitMs > 0 ? explicitMs : 0;
+    if (!durationMs && Number.isFinite(startedMs) && startedMs > 0) {
+      const endMs = Number.isFinite(completedMs) && completedMs > 0 ? completedMs : state.nowMs;
+      durationMs = Math.max(0, endMs - startedMs);
+    }
+    if (!durationMs) return;
+    const next = formatElapsedTime(Math.round(durationMs / 1000));
+    if (badge.textContent !== next) badge.textContent = next;
+    if (badge.getAttribute("title") !== `Elapsed ${next}`) badge.setAttribute("title", `Elapsed ${next}`);
+  });
 }
 
 function startRelativeTimeTimer() {
@@ -2872,17 +4509,360 @@ async function handlePushButtonClick() {
   }
 }
 
+function isHermesEmbedMode() {
+  return Boolean(state.pluginEmbed && state.pluginEmbed.embedded);
+}
+
+function currentPluginParentWindowOrigin() {
+  try {
+    if (!window.parent || window.parent === window || !window.parent.location) return "";
+    const origin = String(window.parent.location.origin || "").trim();
+    return origin && origin !== "null" ? origin : "";
+  } catch (_) {
+    return "";
+  }
+}
+
+function normalizePluginParentOrigin(value) {
+  const liveParentOrigin = currentPluginParentWindowOrigin();
+  if (liveParentOrigin) return liveParentOrigin;
+  const origin = String(value || "").trim();
+  if (origin && origin !== "*") return origin;
+  const referrerOrigin = pluginEmbedApi.parentOriginFromReferrer
+    ? pluginEmbedApi.parentOriginFromReferrer(document.referrer)
+    : "";
+  return String(referrerOrigin || "").trim();
+}
+
+function boundedPluginRefreshValue(value, maxLength) {
+  const text = String(value || "").trim();
+  return text ? text.slice(0, Math.max(0, Number(maxLength) || 0)) : "";
+}
+
+function pluginRefreshReasonForApiError(details = {}) {
+  const status = Number(details && details.status || 0);
+  const path = String(details && details.path || "").trim();
+  const message = String(details && details.message || "").trim().toLowerCase();
+  if (!(status === 401 || status === 403)) return "";
+  if (path === "/api/v1/hermes/plugin/session") return "plugin_launch_invalid";
+  if (message.includes("plugin_launch_invalid_or_expired")) return "plugin_launch_invalid";
+  if (message.includes("invalid launch") || message.includes("invalid session")) return "plugin_session_invalid";
+  if (message.includes("session is unauthorized") || message.includes("session expired")) return "plugin_session_invalid";
+  if (message.includes("unauthorized") || message.includes("forbidden")) return "auth_state_changed";
+  return "";
+}
+
+function currentHermesRefreshRoute(options = {}) {
+  const explicit = options && typeof options.route === "object" ? options.route : null;
+  const hinted = normalizePluginRouteHint(state.pendingPluginRouteHint)
+    || normalizePluginRouteHint(state.queuedPluginRouteHint);
+  const route = {};
+  const name = boundedPluginRefreshValue(
+    explicit && explicit.name
+      ? explicit.name
+      : (state.currentThreadId || (hinted && hinted.threadId) ? "thread" : "root"),
+    48,
+  );
+  const threadId = boundedPluginRefreshValue(
+    explicit && explicit.threadId
+      ? explicit.threadId
+      : (state.currentThreadId || (hinted && hinted.threadId) || (state.pluginLaunchTarget && state.pluginLaunchTarget.threadId) || ""),
+    160,
+  );
+  const itemId = boundedPluginRefreshValue(
+    explicit && explicit.itemId
+      ? explicit.itemId
+      : (hinted && (hinted.itemId || hinted.taskId)) || "",
+    160,
+  );
+  const pluginRoute = boundedPluginRefreshValue(
+    explicit && explicit.pluginRoute
+      ? explicit.pluginRoute
+      : (hinted && hinted.route) || "",
+    80,
+  );
+  const pluginThreadId = boundedPluginRefreshValue(
+    explicit && explicit.pluginThreadId
+      ? explicit.pluginThreadId
+      : threadId,
+    160,
+  );
+  const pluginTaskId = boundedPluginRefreshValue(
+    explicit && explicit.pluginTaskId
+      ? explicit.pluginTaskId
+      : (hinted && hinted.taskId) || "",
+    160,
+  );
+  const pluginItemId = boundedPluginRefreshValue(
+    explicit && explicit.pluginItemId
+      ? explicit.pluginItemId
+      : itemId,
+    160,
+  );
+  if (name) route.name = name;
+  if (threadId) route.threadId = threadId;
+  if (itemId) route.itemId = itemId;
+  if (pluginRoute) route.pluginRoute = pluginRoute;
+  if (pluginThreadId) route.pluginThreadId = pluginThreadId;
+  if (pluginTaskId) route.pluginTaskId = pluginTaskId;
+  if (pluginItemId) route.pluginItemId = pluginItemId;
+  return route;
+}
+
+function requestHermesPluginRefresh(reason, options = {}) {
+  if (!isHermesEmbedMode() || !pluginEmbedApi.postRefreshRequired) return false;
+  const normalizedReason = boundedPluginRefreshValue(reason || "refresh_required", 80) || "refresh_required";
+  const route = currentHermesRefreshRoute(options);
+  const targetOrigin = normalizePluginParentOrigin(state.pluginParentOrigin);
+  const signature = JSON.stringify({
+    reason: normalizedReason,
+    targetOrigin: targetOrigin || "*",
+    route,
+    appearance: currentPluginAppearanceForHost(),
+  });
+  if (!options.force && signature === state.pluginRefreshRequestSignature) return false;
+  state.pluginRefreshRequestSignature = signature;
+  if (targetOrigin) state.pluginParentOrigin = targetOrigin;
+  if (state.pluginRefreshPendingTimer) {
+    clearTimeout(state.pluginRefreshPendingTimer);
+    state.pluginRefreshPendingTimer = null;
+  }
+  state.pluginRefreshPendingNotice = pluginRefreshPendingMessage(normalizedReason);
+  state.pluginRefreshPendingTimer = window.setTimeout(() => {
+    state.pluginRefreshPendingTimer = null;
+    clearPluginRefreshPendingNotice();
+  }, 10000);
+  if (state.currentThreadId || state.currentThread) renderCurrentThread();
+  else if (state.newThreadDraft) renderNewThreadDraft();
+  if ($("connectionState")) $("connectionState").textContent = state.pluginRefreshPendingNotice || "Requesting plugin refresh...";
+  pluginEmbedApi.postRefreshRequired(window.parent, {
+    reason: normalizedReason,
+    route,
+    appearance: currentPluginAppearanceForHost(),
+  }, {
+    targetOrigin: targetOrigin || "*",
+  });
+  postClientEvent("plugin_refresh_required", {
+    reason: normalizedReason,
+    targetOrigin: targetOrigin || "*",
+    hasThreadId: Boolean(route.threadId),
+    hasItemId: Boolean(route.itemId),
+    usedWildcardFallback: !targetOrigin,
+  });
+  return true;
+}
+
+function pluginRefreshPendingMessage(reason) {
+  const normalized = boundedPluginRefreshValue(reason || "refresh_required", 80) || "refresh_required";
+  if (normalized === "server_build_changed") return "Refreshing plugin page for a new Mobile Web build...";
+  if (normalized === "plugin_session_missing" || normalized === "plugin_launch_invalid") return "Refreshing plugin page because the Hermes launch session is no longer valid...";
+  if (normalized === "auth_state_changed") return "Refreshing plugin page because the Codex auth/session state changed...";
+  return "Refreshing plugin page from Hermes Mobile...";
+}
+
+function clearPluginRefreshPendingNotice() {
+  if (state.pluginRefreshPendingTimer) {
+    clearTimeout(state.pluginRefreshPendingTimer);
+    state.pluginRefreshPendingTimer = null;
+  }
+  if (!state.pluginRefreshPendingNotice) return;
+  state.pluginRefreshPendingNotice = "";
+  if (state.currentThreadId || state.currentThread) renderCurrentThread();
+  else if (state.newThreadDraft) renderNewThreadDraft();
+}
+
+function boundedViewportNumber(value, max = 4096) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return 0;
+  return Math.max(0, Math.min(Math.round(numeric), Math.max(0, Number(max) || 0)));
+}
+
+function normalizeHermesPluginViewportMessage(data) {
+  if (!data || data.type !== "hermes.plugin.viewport" || data.version !== 1) return null;
+  const pluginId = String(data.pluginId || "").trim();
+  if (pluginId && pluginId !== "codex-mobile") return null;
+  const viewport = data.viewport && typeof data.viewport === "object" ? data.viewport : {};
+  const keyboard = data.keyboard && typeof data.keyboard === "object" ? data.keyboard : {};
+  const footer = data.footer && typeof data.footer === "object" ? data.footer : {};
+  const footerSafeArea = footer.safeAreaBottom || footer.bottomSafeArea || footer.hostBottomSafeArea || footer.safeAreaInsetBottom;
+  return {
+    receivedAtMs: Date.now(),
+    reason: String(data.reason || "").trim().slice(0, 60),
+    viewport: {
+      width: boundedViewportNumber(viewport.width),
+      height: boundedViewportNumber(viewport.height),
+      offsetTop: boundedViewportNumber(viewport.offsetTop),
+      offsetLeft: boundedViewportNumber(viewport.offsetLeft),
+      layoutWidth: boundedViewportNumber(viewport.layoutWidth),
+      layoutHeight: boundedViewportNumber(viewport.layoutHeight),
+    },
+    keyboard: {
+      visible: Boolean(keyboard.visible),
+      bottomInset: boundedViewportNumber(keyboard.bottomInset || keyboard.height, 1024),
+      offsetTop: boundedViewportNumber(keyboard.offsetTop),
+      height: boundedViewportNumber(keyboard.height || keyboard.bottomInset, 1024),
+    },
+    footer: {
+      safeAreaBottom: boundedViewportNumber(footerSafeArea, 512),
+    },
+  };
+}
+
+function handleHermesPluginViewportMessage(data) {
+  const normalized = normalizeHermesPluginViewportMessage(data);
+  if (!normalized) return false;
+  state.pluginHostViewport = normalized;
+  updateViewportVars();
+  updateComposerHeightVar();
+  requestAnimationFrame(ensureSideChatDraftVisible);
+  if (!isHermesKeyboardInputActive()) {
+    scheduleVisualRecovery("hermes-plugin-viewport", 40, { render: false, heavy: false, delays: [40, 180] });
+  }
+  return true;
+}
+
+function renderPluginRefreshPendingNotice(previousKeys = new Set()) {
+  if (!isHermesEmbedMode()) return "";
+  const message = String(state.pluginRefreshPendingNotice || "").trim();
+  if (!message) return "";
+  const key = `plugin-refresh-pending|${message}`;
+  return `<div class="history-note plugin-refresh-pending${entryAnimationClass(key, previousKeys)}" data-render-key="${escapeHtml(key)}">${escapeHtml(message)}</div>`;
+}
+
+function scrubPluginLaunchUrl() {
+  if (!isHermesEmbedMode()) return;
+  try {
+    const url = new URL(window.location.href, window.location.origin);
+    url.searchParams.set("embed", "hermes");
+    url.searchParams.delete("codexPluginLaunch");
+    url.searchParams.delete("pluginLaunch");
+    if (state.pluginEmbed.workspaceId) url.searchParams.set("workspaceId", state.pluginEmbed.workspaceId);
+    const appearance = currentPluginAppearanceForHost();
+    if (appearance && appearance.theme) url.searchParams.set("pluginTheme", appearance.theme);
+    if (appearance && appearance.fontSize) url.searchParams.set("pluginFontSize", appearance.fontSize);
+    window.history.replaceState({}, "", `${url.pathname || "/"}?${url.searchParams.toString()}${url.hash || ""}`);
+  } catch (_) {
+    // URL scrubbing is best-effort; auth state is already held in memory.
+  }
+}
+
+function pluginRootPath() {
+  if (!isHermesEmbedMode()) return window.location.pathname || "/";
+  const params = new URLSearchParams({ embed: "hermes" });
+  if (state.pluginEmbed && state.pluginEmbed.workspaceId) params.set("workspaceId", state.pluginEmbed.workspaceId);
+  return `/?${params.toString()}`;
+}
+
+function showPluginEmbedAuthError(message = "") {
+  hidePluginStartupLoading();
+  const app = $("app");
+  const login = $("login");
+  const panel = document.querySelector("#login .login-panel");
+  if (app) app.classList.add("hidden");
+  if (login) login.classList.remove("hidden");
+  if (panel) panel.classList.add("plugin-embed-login-panel");
+  const brand = document.querySelector("#login .brand");
+  if (brand) brand.textContent = "Codex Mobile";
+  const input = $("loginKey");
+  const submit = document.querySelector("#loginForm button[type='submit']");
+  if (input) input.classList.add("hidden");
+  if (submit) submit.classList.add("hidden");
+  $("loginError").textContent = message || "Codex Mobile plugin launch is invalid or expired.";
+  publishPluginNavigationState();
+}
+
+function showPluginEmbedRecovering(message = "") {
+  showApp();
+  hidePluginStartupLoading();
+  clearPluginRefreshPendingNotice();
+  state.newThreadDraft = false;
+  state.startupThreadOpenPending = false;
+  state.currentThread = null;
+  state.currentThreadId = "";
+  state.activeTurnId = "";
+  clearInterval(state.tickTimer);
+  state.tickTimer = null;
+  updateSubagentPanelUi();
+  updateTurnTimer();
+  $("threadTitle").textContent = "Refreshing plugin";
+  $("threadMeta").textContent = "Waiting for Hermes Mobile to relaunch Codex";
+  $("conversation").innerHTML = `<div class="empty-state entry-animate">${escapeHtml(message || "Refreshing Codex Mobile plugin session...")}</div>`;
+  state.renderedConversationSignature = `plugin-recovering|${String(message || "").slice(0, 120)}`;
+  $("connectionState").classList.remove("error");
+  $("connectionState").textContent = message || "Refreshing Codex Mobile plugin session...";
+  publishPluginNavigationState({ force: true });
+}
+
 function showLogin(message = "") {
+  if (isHermesEmbedMode()) {
+    showPluginEmbedAuthError(message);
+    return;
+  }
   $("app").classList.add("hidden");
   $("login").classList.remove("hidden");
   $("loginError").textContent = message;
 }
 
+function sortTurnsForDisplay(turns) {
+  return (turns || []).slice().sort((leftTurn, rightTurn) => {
+    const left = turnOrderMs(leftTurn);
+    const right = turnOrderMs(rightTurn);
+    if (left && right && left !== right) return left - right;
+    return String(leftTurn && leftTurn.id || "").localeCompare(String(rightTurn && rightTurn.id || ""));
+  });
+}
+
+function maxVisibleTurnsForThread(thread) {
+  return thread && thread.mobileHistoryExpanded ? MAX_EXPANDED_VISIBLE_TURNS : MAX_VISIBLE_TURNS;
+}
+
+function threadTurnsCursorSignature(cursor) {
+  if (!cursor) return "";
+  try {
+    return JSON.stringify(cursor);
+  } catch (_) {
+    return String(cursor || "");
+  }
+}
+
+function pluginStartupLoadingText(message = "") {
+  const text = String(message || "").trim();
+  return text || "正在加载 Codex...";
+}
+
+function showPluginStartupLoading(message = "") {
+  if (!isHermesEmbedMode()) return;
+  state.pluginStartupLoading = true;
+  state.pluginStartupMessage = pluginStartupLoadingText(message);
+  document.documentElement.classList.add("plugin-startup-loading");
+  const loading = $("pluginStartupLoading");
+  if (loading) {
+    loading.classList.remove("hidden");
+    const title = loading.querySelector("[data-plugin-startup-title]");
+    if (title) title.textContent = state.pluginStartupMessage;
+  }
+}
+
+function hidePluginStartupLoading() {
+  if (!isHermesEmbedMode()) return;
+  state.pluginStartupLoading = false;
+  state.pluginStartupMessage = "";
+  document.documentElement.classList.remove("plugin-startup-loading");
+  const loading = $("pluginStartupLoading");
+  if (loading) loading.classList.add("hidden");
+}
+
 function showApp() {
   updateViewportVars();
+  if (isHermesEmbedMode()) {
+    document.documentElement.classList.add("embed-hermes");
+    if (state.pluginStartupLoading) showPluginStartupLoading();
+  }
   $("login").classList.add("hidden");
   $("app").classList.remove("hidden");
   updateComposerHeightVar();
+  ensureAndroidBackToSidebarSentinel();
+  publishPluginNavigationState();
 }
 
 function consumeConnectionKeyFromUrl() {
@@ -2912,30 +4892,145 @@ async function login(key) {
   }).then(async (res) => {
     if (!res.ok) throw new Error("Access key is not valid");
   });
-  state.key = key;
+  setAuthKey(key);
+  state.pluginLaunchSession = false;
+  state.pluginSessionActive = false;
   localStorage.setItem("codexMobileKey", key);
   showApp();
   await bootstrap();
 }
 
+async function exchangePluginLaunchSession() {
+  if (!isHermesEmbedMode() || !state.pluginLaunchSession || !state.key) return;
+  const result = await api("/api/v1/hermes/plugin/session", {
+    method: "POST",
+    body: JSON.stringify({ codexPluginLaunch: state.key }),
+    timeoutMs: 12000,
+  });
+  if (!result || !result.session_key) throw new Error("Plugin session exchange failed");
+  setAuthKey(result.session_key);
+  const hermesOrigin = normalizePluginParentOrigin(result && result.hermes_origin);
+  if (hermesOrigin) state.pluginParentOrigin = hermesOrigin;
+  state.pluginLaunchTarget = result && result.target && typeof result.target === "object" ? result.target : null;
+  applyPluginAppearancePreference(result && result.appearance);
+  if (state.pluginLaunchTarget && state.pluginLaunchTarget.cwd && !state.currentThreadId) {
+    state.selectedCwd = String(state.pluginLaunchTarget.cwd || "").trim();
+  }
+  state.pluginLaunchSession = false;
+  state.pluginSessionActive = true;
+  scrubPluginLaunchUrl();
+}
+
+async function applyPluginLaunchTarget() {
+  const target = state.pluginLaunchTarget && typeof state.pluginLaunchTarget === "object" ? state.pluginLaunchTarget : null;
+  if (!target) return false;
+  state.pluginLaunchTarget = null;
+  const threadId = String(target.threadId || "").trim();
+  if (threadId) {
+    localStorage.setItem(STORAGE_THREAD_ID, threadId);
+    clearThreadUrl();
+    await loadThread(threadId, { source: "plugin-launch" });
+    return true;
+  }
+  const cwd = String(target.cwd || "").trim();
+  if (!cwd) return false;
+  const workspace = state.workspaces.find((ws) => normalizeFsPath(ws.cwd) === normalizeFsPath(cwd));
+  saveCurrentDraftNow();
+  state.selectedCwd = workspace ? workspace.cwd : cwd;
+  clearCurrentThreadSelection({ saveDraft: false });
+  state.newThreadDraft = true;
+  state.startupThreadOpenPending = false;
+  restoreDraftForCurrentTarget();
+  syncSidebarWorkspaceSelect();
+  updateWorkspacePath();
+  renderThreads();
+  renderCurrentThread();
+  updateComposerControls();
+  return true;
+}
+
 async function bootstrap() {
-  applyUrlThreadSelection();
+  const bootstrapStartedAt = nowPerfMs();
+  if (isHermesEmbedMode()) showPluginStartupLoading();
+  const startupThreadId = applyUrlThreadSelection();
+  const startupPluginRouteHint = applyUrlPluginRouteHint();
+  const savedThreadId = isHermesEmbedMode() ? "" : (localStorage.getItem(STORAGE_THREAD_ID) || "");
+  state.startupThreadOpenPending = Boolean(startupThreadId || savedThreadId || (startupPluginRouteHint && startupPluginRouteHint.threadId));
+  const startupThreadOpenPending = state.startupThreadOpenPending;
+  postStartupStage("bootstrap_start", bootstrapStartedAt, {
+    hasStartupThreadId: Boolean(startupThreadId),
+    hasSavedThreadId: Boolean(savedThreadId),
+    hasPluginRouteThreadId: Boolean(startupPluginRouteHint && startupPluginRouteHint.threadId),
+  });
+  const earlyRestorePromise = savedThreadId && !startupThreadId
+    ? loadThread(savedThreadId, { source: "restore-startup" }).catch((err) => {
+      localStorage.removeItem(STORAGE_THREAD_ID);
+      showError(err);
+      renderCurrentThread();
+      return null;
+    })
+    : null;
+  if (earlyRestorePromise) postStartupStage("restore_start", bootstrapStartedAt, { threadId: savedThreadId });
+  const statusStartedAt = nowPerfMs();
   const status = await api("/api/status").catch((err) => {
     $("connectionState").textContent = err.message;
     $("connectionState").classList.add("error");
     return null;
   });
+  postStartupStage("status_done", bootstrapStartedAt, {
+    durationMs: roundedDurationMs(statusStartedAt),
+    ok: Boolean(status),
+  });
   if (status) updateConnectionState(status);
-  if (status && (status.rateLimits || status.rateLimitsByModel)) rememberRateLimits(status.rateLimits, status.rateLimitsByModel);
+  if (status) rememberRateLimitsFromConfig(status);
+  if (status && status.codexProfiles) rememberCodexProfiles(status.codexProfiles);
+  const workspacesStartedAt = nowPerfMs();
   await loadWorkspaces();
-  await loadThreads();
-  await restoreThreadSelection();
+  postStartupStage("workspaces_done", bootstrapStartedAt, {
+    durationMs: roundedDurationMs(workspacesStartedAt),
+    workspaceCount: Array.isArray(state.workspaces) ? state.workspaces.length : 0,
+  });
+  const threadsStartedAt = nowPerfMs();
+  await loadThreads({ silent: startupThreadOpenPending });
+  postStartupStage("threads_done", bootstrapStartedAt, {
+    durationMs: roundedDurationMs(threadsStartedAt),
+    threadCount: Array.isArray(state.threads) ? state.threads.length : 0,
+  });
+  let appliedPluginLaunchTarget = false;
+  let appliedPluginRouteHint = false;
+  try {
+    appliedPluginLaunchTarget = await applyPluginLaunchTarget();
+    if (!appliedPluginLaunchTarget) {
+      appliedPluginRouteHint = await openHermesPluginRouteHint(state.queuedPluginRouteHint);
+    }
+  } catch (err) {
+    showError(err);
+  }
+  if (!appliedPluginLaunchTarget && !appliedPluginRouteHint && startupThreadId) {
+    try {
+      await openExternalThreadSelection(startupThreadId, { statusMessage: "Opening linked thread" });
+    } catch (err) {
+      showError(err);
+    } finally {
+      state.startupThreadOpenPending = false;
+    }
+  } else if (!appliedPluginLaunchTarget && !appliedPluginRouteHint) {
+    if (earlyRestorePromise) await earlyRestorePromise;
+    else await restoreThreadSelection();
+  } else {
+    state.startupThreadOpenPending = false;
+  }
   connectEvents();
+  postStartupStage("bootstrap_done", bootstrapStartedAt, {
+    hasCurrentThread: Boolean(state.currentThread),
+  });
   scheduleStartupUpdateCheck();
+  scheduleStartupPublicPrCheck();
   initializePushControls().catch((err) => {
     state.pushError = err.message || String(err);
     updatePushButton();
   });
+  hidePluginStartupLoading();
 }
 
 function threadIdFromUrlValue(value) {
@@ -2947,22 +5042,107 @@ function threadIdFromUrlValue(value) {
   }
 }
 
+function normalizePluginRouteHint(value) {
+  if (!value || typeof value !== "object") return null;
+  const pluginId = String(value.pluginId || "").trim().slice(0, 80);
+  const route = String(value.route || "").trim().slice(0, 80);
+  const itemId = String(value.itemId || "").trim().slice(0, 160);
+  const threadId = String(value.threadId || "").trim().slice(0, 160);
+  const taskId = String(value.taskId || "").trim().slice(0, 160);
+  if (!(pluginId || route || itemId || threadId || taskId)) return null;
+  return { pluginId, route, itemId, threadId, taskId };
+}
+
+function pluginRouteHintFromUrl(value) {
+  try {
+    const detected = pluginEmbedApi.detect ? pluginEmbedApi.detect(value || window.location.href) : null;
+    const normalized = normalizePluginRouteHint(detected && detected.routeHint);
+    if (normalized) return normalized;
+    const url = new URL(value || window.location.href, window.location.origin);
+    return normalizePluginRouteHint({
+      pluginId: url.searchParams.get("pluginId"),
+      route: url.searchParams.get("pluginRoute"),
+      itemId: url.searchParams.get("pluginItemId"),
+      threadId: url.searchParams.get("pluginThreadId"),
+      taskId: url.searchParams.get("pluginTaskId"),
+    });
+  } catch (_) {
+    return null;
+  }
+}
+
+function pluginRouteHintTargetId(hint) {
+  if (!hint) return "";
+  return String(hint.taskId || hint.itemId || "").trim();
+}
+
+function setPluginRouteDiagnostic(message, options = {}) {
+  const text = String(message || "").trim().slice(0, 240);
+  if (!text) return;
+  $("connectionState").textContent = text;
+  $("connectionState").classList.toggle("error", options.error !== false);
+}
+
 function clearThreadUrl() {
   try {
-    window.history.replaceState({}, "", window.location.pathname || "/");
+    window.history.replaceState({}, "", isHermesEmbedMode() ? pluginRootPath() : (window.location.pathname || "/"));
   } catch (_) {
     // URL cleanup is best-effort after external thread selection.
   }
 }
 
-async function openExternalThreadSelection(threadId) {
+function findPluginRouteTargetNode(hint) {
+  const targetId = pluginRouteHintTargetId(hint);
+  if (!targetId) return null;
+  const conversation = $("conversation");
+  if (!conversation) return null;
+  return conversation.querySelector(`[data-approval-card="${escapeSelectorAttr(targetId)}"]`)
+    || conversation.querySelector(`[data-task-card="${escapeSelectorAttr(targetId)}"]`)
+    || conversation.querySelector(`[data-turn="${escapeSelectorAttr(targetId)}"]`)
+    || conversation.querySelector(`[data-item="${escapeSelectorAttr(targetId)}"]`);
+}
+
+function focusPluginRouteTargetNode(hint) {
+  const node = findPluginRouteTargetNode(hint);
+  if (!node) return false;
+  markProgrammaticConversationScroll();
+  if (typeof node.scrollIntoView === "function") {
+    node.scrollIntoView({ block: "center", inline: "nearest" });
+  }
+  scheduleScrollToBottomButtonUpdate();
+  return true;
+}
+
+function applyPendingPluginRouteHintFocus() {
+  const hint = normalizePluginRouteHint(state.pendingPluginRouteHint);
+  if (!hint) return false;
+  const threadId = String(state.currentThreadId || "").trim();
+  if (!threadId || hint.threadId !== threadId) return false;
+  const targetId = pluginRouteHintTargetId(hint);
+  if (!targetId) {
+    state.pendingPluginRouteHint = null;
+    return false;
+  }
+  const focused = focusPluginRouteTargetNode(hint);
+  if (focused) {
+    state.pendingPluginRouteHint = null;
+    setPluginRouteDiagnostic("Opened notification target", { error: false });
+    return true;
+  }
+  state.pendingPluginRouteHint = null;
+  showHermesPluginPrimaryPage();
+  setPluginRouteDiagnostic("Notification target is no longer available", { error: true });
+  return false;
+}
+
+async function openExternalThreadSelection(threadId, options = {}) {
   const id = String(threadId || "").trim();
   if (!id) return;
   localStorage.setItem(STORAGE_THREAD_ID, id);
   clearThreadUrl();
   if (!state.key) return;
   $("connectionState").classList.remove("error");
-  $("connectionState").textContent = "Opening notification thread";
+  $("connectionState").textContent = String(options.statusMessage || "Opening notification thread");
   if (!state.workspaces.length) {
     try {
       await loadWorkspaces();
@@ -2973,13 +5153,73 @@ async function openExternalThreadSelection(threadId) {
   await loadThread(id, { source: "external" });
 }
 
+async function openHermesPluginRouteHint(hint) {
+  const normalized = normalizePluginRouteHint(hint);
+  if (!normalized || normalized.pluginId !== "codex-mobile") return false;
+  state.queuedPluginRouteHint = null;
+  clearThreadUrl();
+  const threadId = String(normalized.threadId || "").trim();
+  const targetId = pluginRouteHintTargetId(normalized);
+  if (!threadId && !targetId) {
+    if (normalized.route && normalized.route !== "root") {
+      setPluginRouteDiagnostic("Notification target is unavailable", { error: true });
+    }
+    showHermesPluginPrimaryPage();
+    return true;
+  }
+  if (!threadId) {
+    showHermesPluginPrimaryPage();
+    setPluginRouteDiagnostic("Notification thread is unavailable", { error: true });
+    return true;
+  }
+  try {
+    state.pendingPluginRouteHint = targetId ? normalized : null;
+    await openExternalThreadSelection(threadId, {
+      statusMessage: targetId ? "Opening notification target" : "Opening notification thread",
+    });
+    if (!targetId) {
+      setPluginRouteDiagnostic("Opened notification thread", { error: false });
+    } else {
+      applyPendingPluginRouteHintFocus();
+    }
+    return true;
+  } catch (error) {
+    state.pendingPluginRouteHint = null;
+    showHermesPluginPrimaryPage();
+    setPluginRouteDiagnostic(targetId ? "Notification target is unavailable" : "Notification thread is unavailable", {
+      error: true,
+    });
+    return true;
+  }
+}
+
+function applyUrlPluginRouteHint(options = {}) {
+  if (!isHermesEmbedMode()) return null;
+  try {
+    const hint = pluginRouteHintFromUrl(window.location.href);
+    if (!hint || hint.pluginId !== "codex-mobile") return null;
+    state.queuedPluginRouteHint = hint;
+    clearThreadUrl();
+    if (options.load) openHermesPluginRouteHint(hint).catch(showError);
+    return hint;
+  } catch (_) {
+    return null;
+  }
+}
+
 function applyUrlThreadSelection(options = {}) {
   try {
     const threadId = threadIdFromUrlValue(window.location.href);
     if (!threadId) return "";
     localStorage.setItem(STORAGE_THREAD_ID, threadId);
     clearThreadUrl();
-    if (options.load) openExternalThreadSelection(threadId).catch(showError);
+    if (options.load) {
+      if (threadId === state.currentThreadId && state.currentThread && !state.currentThread.mobileLoadError) {
+        scheduleCurrentThreadRefresh(250);
+      } else {
+        openExternalThreadSelection(threadId).catch(showError);
+      }
+    }
     return threadId;
   } catch (_) {
     // URL thread selection is best-effort for notification clicks.
@@ -3073,14 +5313,11 @@ async function loadWorkspaces() {
   }
   if (select) {
     select.textContent = state.selectedCwd ? selectedWorkspaceLabel() : "All workspaces";
-    select.disabled = !state.workspaces.length;
-    select.setAttribute("title", state.workspaces.length ? "选择 Workspace" : "暂无可用 Workspace");
+    select.disabled = !state.workspaces.length && !state.workspaceCreateEnabled;
+    select.setAttribute("title", state.workspaces.length ? "Select Workspace" : "Create Workspace");
   }
   if (menu) {
     menu.innerHTML = workspaceSidebarOptionsHtml();
-    if (!state.workspaces.length) {
-      menu.innerHTML = `<div class=\"workspace-select-empty\">暂无可用 Workspace</div>`;
-    }
   }
   updateWorkspacePath();
   if (!state.currentThread) renderCurrentThread();
@@ -3089,12 +5326,17 @@ async function loadWorkspaces() {
 function workspaceSidebarOptionsHtml() {
   const allSelected = !state.selectedCwd ? " is-selected" : "";
   const allOption = `<button type="button" class="workspace-select-option${allSelected}" data-workspace-value="">All workspaces</button>`;
-  return allOption + state.workspaces.map((ws) => {
+  const workspaceOptions = state.workspaces.length ? state.workspaces.map((ws) => {
     const count = ws.recentThreadCount ? ` (${ws.recentThreadCount})` : "";
     const label = `${ws.label}${count} - ${ws.cwd}`;
     const selected = normalizeFsPath(ws.cwd) === normalizeFsPath(state.selectedCwd) ? " is-selected" : "";
     return `<button type="button" class="workspace-select-option${selected}" data-workspace-value="${escapeHtml(ws.cwd)}">${escapeHtml(label)}</button>`;
-  }).join("");
+  }).join("") : `<div class="workspace-select-empty">No Workspace yet</div>`;
+  const createRoot = state.workspaceCreateRoot ? `Under ${state.workspaceCreateRoot}` : "Create a local folder";
+  const createOption = state.workspaceCreateEnabled
+    ? `<button type="button" class="workspace-select-option workspace-create-option" data-create-workspace><span class="workspace-create-title">Create Workspace</span><span class="workspace-create-meta">${escapeHtml(createRoot)}</span></button>`
+    : "";
+  return allOption + workspaceOptions + createOption;
 }
 
 function syncSidebarWorkspaceSelect() {
@@ -3104,9 +5346,6 @@ function syncSidebarWorkspaceSelect() {
   select.textContent = state.selectedCwd ? selectedWorkspaceLabel() : "All workspaces";
   if (menu) {
     menu.innerHTML = workspaceSidebarOptionsHtml();
-    if (!state.workspaces.length) {
-      menu.innerHTML = `<div class=\"workspace-select-empty\">暂无可用 Workspace</div>`;
-    }
   }
 }
 
@@ -3162,11 +5401,115 @@ function updateWorkspacePath() {
   el.textContent = state.selectedCwd || "";
 }
 
+function renderWorkspaceTokenUsage() {
+  const el = $("workspaceTokenUsage");
+  if (!el) return;
+  const usage = state.workspaceTokenUsage;
+  if (!usage || typeof usage !== "object") {
+    el.hidden = true;
+    el.innerHTML = "";
+    return;
+  }
+  const hasAny = tokenCountValue(usage.totalTokens) || tokenCountValue(usage.todayTokens) || tokenCountValue(usage.weekTokens);
+  if (!hasAny) {
+    el.hidden = true;
+    el.innerHTML = "";
+    return;
+  }
+  el.hidden = false;
+  el.innerHTML = `<div class="workspace-token-usage-summary">
+    <span title="当前 Workspace 累计 token">总 ${escapeHtml(formatTokenMillion(usage.totalTokens))}</span>
+    <span title="本周 token">周 ${escapeHtml(formatTokenMillion(usage.weekTokens))}</span>
+    <span title="今日 token">今 ${escapeHtml(formatTokenMillion(usage.todayTokens))}</span>
+    <button type="button" class="workspace-token-usage-toggle" data-workspace-token-usage-toggle>统计</button>
+  </div>`;
+  renderWorkspaceStatsDialog();
+}
+
+function tokenBreakdownHtml(entry, className = "workspace-token-usage-breakdown") {
+  return `<div class="${escapeHtml(className)}" aria-label="Token usage breakdown">
+    <span title="Uncached input tokens">Uncached ${escapeHtml(formatTokenMillion(displayInputTokensExcludingCached(entry)))}</span>
+    <span title="Cached input tokens">Cached ${escapeHtml(formatTokenMillion(entry && entry.cachedInputTokens))}</span>
+    <span title="Output tokens">Out ${escapeHtml(formatTokenMillion(entry && entry.outputTokens))}</span>
+    <span title="Reasoning output tokens">Reason ${escapeHtml(formatTokenMillion(entry && entry.reasoningOutputTokens))}</span>
+  </div>`;
+}
+
+function renderWorkspaceStatsDialog() {
+  const dialog = $("workspaceStatsDialog");
+  const content = $("workspaceStatsContent");
+  const subtitle = $("workspaceStatsSubtitle");
+  if (!dialog || !content) return;
+  if (!state.workspaceTokenStatsOpen) {
+    dialog.classList.add("hidden");
+    content.innerHTML = "";
+    return;
+  }
+  const usage = state.workspaceTokenUsage && typeof state.workspaceTokenUsage === "object"
+    ? state.workspaceTokenUsage
+    : {};
+  const daily = Array.isArray(usage.daily) ? usage.daily.slice(0, 31) : [];
+  const workspaces = Array.isArray(usage.workspaces) ? usage.workspaces.slice(0, 50) : [];
+  if (subtitle) {
+    subtitle.textContent = state.selectedCwd ? `当前 Workspace: ${state.selectedCwd}` : "All workspaces";
+  }
+  content.innerHTML = `<section class="workspace-stats-section">
+    <div class="workspace-stats-section-title">总览</div>
+    <div class="workspace-stats-summary-grid">
+      <div><span>总计</span><strong>${escapeHtml(formatTokenMillion(usage.totalTokens))}</strong></div>
+      <div><span>本周</span><strong>${escapeHtml(formatTokenMillion(usage.weekTokens))}</strong></div>
+      <div><span>今日</span><strong>${escapeHtml(formatTokenMillion(usage.todayTokens))}</strong></div>
+    </div>
+    ${tokenBreakdownHtml(usage, "workspace-stats-breakdown")}
+  </section>
+  <section class="workspace-stats-section">
+    <div class="workspace-stats-section-title">按天</div>
+    <div class="workspace-stats-list">
+      ${daily.length ? daily.map((entry) => `<article class="workspace-stats-row">
+        <div class="workspace-stats-row-head">
+          <span>${escapeHtml(entry.date || "")}</span>
+          <strong>${escapeHtml(formatTokenMillion(entry.totalTokens))}</strong>
+        </div>
+        ${tokenBreakdownHtml(entry, "workspace-stats-breakdown")}
+      </article>`).join("") : `<div class="workspace-token-usage-empty">暂无每日明细</div>`}
+    </div>
+  </section>
+  <section class="workspace-stats-section">
+    <div class="workspace-stats-section-title">按项目</div>
+    <div class="workspace-stats-list">
+      ${workspaces.length ? workspaces.map((entry) => `<article class="workspace-stats-row">
+        <div class="workspace-stats-row-head">
+          <span title="${escapeHtml(entry.cwd || "")}">${escapeHtml(shortPath(entry.cwd) || entry.cwd || "")}</span>
+          <strong>${escapeHtml(formatTokenMillion(entry.totalTokens))}</strong>
+        </div>
+        <div class="workspace-stats-row-meta">
+          <span>周 ${escapeHtml(formatTokenMillion(entry.weekTokens))}</span>
+          <span>今 ${escapeHtml(formatTokenMillion(entry.todayTokens))}</span>
+        </div>
+        ${tokenBreakdownHtml(entry, "workspace-stats-breakdown")}
+      </article>`).join("") : `<div class="workspace-token-usage-empty">暂无项目明细</div>`}
+    </div>
+  </section>`;
+  dialog.classList.remove("hidden");
+}
+
+function openWorkspaceStatsDialog() {
+  state.workspaceTokenStatsOpen = true;
+  renderWorkspaceStatsDialog();
+}
+
+function closeWorkspaceStatsDialog() {
+  state.workspaceTokenStatsOpen = false;
+  renderWorkspaceStatsDialog();
+}
+
 function clearCurrentThreadSelection(options = {}) {
   if (options.saveDraft !== false) saveCurrentDraftNow();
+  flushSideChatDraftNow().catch(() => {});
   state.threadLoadSeq += 1;
   state.sendButtonHint = "";
   resetComposerRuntimeSelection();
+  state.newThreadTitle = "";
   if (state.threadLoadController) {
     state.threadLoadController.abort();
     state.threadLoadController = null;
@@ -3177,7 +5520,6 @@ function clearCurrentThreadSelection(options = {}) {
   state.activeTurnId = "";
   clearRecentCompletedReplyAnchor();
   clearConversationAutoScrollHold();
-  state.leavingItems.clear();
   localStorage.removeItem(STORAGE_THREAD_ID);
   setComposerText("");
   replacePendingAttachments([], { saveDraft: false });
@@ -3200,7 +5542,7 @@ async function loadThreads(options = {}) {
   if (state.threadListLoadController) state.threadListLoadController.abort();
   const controller = new AbortController();
   state.threadListLoadController = controller;
-  const params = new URLSearchParams({ limit: "80", archived: "false" });
+  const params = new URLSearchParams({ limit: String(THREAD_LIST_PAGE_LIMIT), archived: "false" });
   if (state.selectedCwd) params.set("cwd", state.selectedCwd);
   const search = $("threadSearch").value.trim();
   if (search) params.set("search", search);
@@ -3209,10 +5551,13 @@ async function loadThreads(options = {}) {
     const result = await api(`/api/threads?${params}`, { timeoutMs: 45000, signal: controller.signal });
     if (seq !== state.threadListLoadSeq) return null;
     state.threads = visibleThreads(result.data || []);
+    state.workspaceTokenUsage = result.mobileTokenUsage || null;
     state.threadListLoadedAtMs = Date.now();
     reconcileThreadStatusHints(state.threads);
+    renderWorkspaceTokenUsage();
     renderThreads(result);
     restoreConnectionState(result.mobileFallback ? "Recovered from session index" : "Connected");
+    scheduleVisiblePageRefreshCheck(500);
     if (!state.currentThread) renderCurrentThread();
     return result;
   } catch (err) {
@@ -3226,7 +5571,9 @@ async function loadThreads(options = {}) {
 
 async function loadThread(threadId, options = {}) {
   saveCurrentDraftNow();
+  flushSideChatDraftNow().catch(() => {});
   state.newThreadDraft = false;
+  state.newThreadTitle = "";
   const switchStartedAt = nowPerfMs();
   const fromThreadId = state.currentThreadId || "";
   const source = String(options.source || "unknown").slice(0, 40);
@@ -3252,10 +5599,11 @@ async function loadThread(threadId, options = {}) {
     && state.currentThread
     && !state.currentThread.mobileLoading
     && !state.currentThread.mobileLoadError) {
-    closeThreadActions();
+    followThreadOpenToBottom(threadId);
     renderThreads();
-    renderCurrentThread();
+    renderCurrentThread({ stickToBottom: true });
     if (isMenuOverlayMode()) closeSidebarMenu();
+    if (!state.threadSideChats.has(threadId)) loadSideChat(threadId, { silent: true }).catch(showError);
     postClientEvent("thread_switch_cached", {
       source,
       threadId,
@@ -3266,6 +5614,8 @@ async function loadThread(threadId, options = {}) {
   const seq = state.threadLoadSeq + 1;
   state.threadLoadSeq = seq;
   state.sendButtonHint = "";
+  state.threadHistoryBusy = false;
+  state.threadHistoryError = "";
   clearRecentCompletedReplyAnchor();
   clearConversationAutoScrollHold();
   abortCurrentThreadRefresh();
@@ -3276,6 +5626,7 @@ async function loadThread(threadId, options = {}) {
   markThreadViewed(threadId);
   const summary = state.threads.find((thread) => thread.id === threadId);
   state.currentThreadId = threadId;
+  state.startupThreadOpenPending = false;
   state.currentThread = summary ? Object.assign({ turns: [], mobileLoading: true }, summary) : {
     id: threadId,
     name: threadId,
@@ -3283,12 +5634,15 @@ async function loadThread(threadId, options = {}) {
     turns: [],
     mobileLoading: true,
   };
+  followThreadOpenToBottom(threadId);
   restoreDraftForCurrentTarget();
   renderComposerSettings();
   syncActiveTurnFromThread();
   renderThreads();
   renderCurrentThread({ stickToBottom: true });
+  publishPluginNavigationState({ force: true });
   updateComposerControls();
+  loadSideChat(threadId, { silent: true }).catch(showError);
   $("connectionState").classList.remove("error");
   $("connectionState").textContent = "Loading thread";
   markActivity("加载线程");
@@ -3342,11 +5696,14 @@ async function loadThread(threadId, options = {}) {
   state.currentThread = mergeThreadPreservingVisibleItems(state.currentThread, result.thread);
   localStorage.setItem(STORAGE_THREAD_ID, threadId);
   draftStore.setTargetKey("");
+  followThreadOpenToBottom(threadId);
   if (state.events) connectEvents();
+  restoreDraftForCurrentTarget();
   renderComposerSettings();
   syncActiveTurnFromThread();
   renderThreads();
   renderCurrentThread({ stickToBottom: true });
+  publishPluginNavigationState({ force: true });
   restoreConnectionState();
   scheduleLivePollIfNeeded(1200);
   updateComposerControls();
@@ -3363,6 +5720,60 @@ async function loadThread(threadId, options = {}) {
     omittedTurns: Number(result.thread && result.thread.mobileOmittedTurnCount || 0),
     rolloutSizeBytes: rolloutSizeBytes(result.thread),
   });
+}
+
+function isSuccessfulCompletedTurn(turn) {
+  const text = statusText(turn && turn.status).toLowerCase();
+  if (!text || /interrupt|fail|cancel|error|running|active|progress|pending|inprogress|in_progress|in-progress/.test(text)) return false;
+  return /completed|success|succeeded|done|finished|closed/.test(text);
+}
+
+function turnHasUsageSummary(turn) {
+  return Array.isArray(turn && turn.items)
+    && turn.items.some((item) => item && item.type === "turnUsageSummary");
+}
+
+function latestSuccessfulCompletedTurnMissingUsage() {
+  const turns = state.currentThread && Array.isArray(state.currentThread.turns)
+    ? state.currentThread.turns
+    : [];
+  for (let index = turns.length - 1; index >= 0; index -= 1) {
+    const turn = turns[index];
+    if (!isSuccessfulCompletedTurn(turn)) continue;
+    return turnHasUsageSummary(turn) ? null : turn;
+  }
+  return null;
+}
+
+function clearUsageBackfillRefresh() {
+  clearTimeout(state.usageBackfillTimer);
+  state.usageBackfillTimer = null;
+  state.usageBackfillKey = "";
+  state.usageBackfillAttempts = 0;
+}
+
+function scheduleUsageBackfillRefresh(delay = 1200) {
+  if (!state.currentThreadId || document.visibilityState === "hidden") return;
+  const turn = latestSuccessfulCompletedTurnMissingUsage();
+  if (!turn || !turn.id) {
+    clearUsageBackfillRefresh();
+    return;
+  }
+  const key = `${state.currentThreadId}|${turn.id}`;
+  if (state.usageBackfillKey !== key) {
+    clearTimeout(state.usageBackfillTimer);
+    state.usageBackfillTimer = null;
+    state.usageBackfillKey = key;
+    state.usageBackfillAttempts = 0;
+  }
+  if (state.usageBackfillAttempts >= 6 || state.usageBackfillTimer) return;
+  state.usageBackfillAttempts += 1;
+  state.usageBackfillTimer = setTimeout(() => {
+    state.usageBackfillTimer = null;
+    if (document.visibilityState === "hidden") return;
+    if (!state.currentThreadId || `${state.currentThreadId}|${turn.id}` !== state.usageBackfillKey) return;
+    refreshCurrentThread().catch(showError);
+  }, delay);
 }
 
 async function refreshCurrentThread() {
@@ -3391,76 +5802,97 @@ async function refreshCurrentThread() {
   syncActiveTurnFromThread();
   renderThreads();
   renderCurrentThread();
+  scheduleUsageBackfillRefresh();
   scheduleLivePollIfNeeded();
 }
 
-function turnsFromListResult(result) {
-  const turns = Array.isArray(result && result.data)
-    ? result.data
-    : Array.isArray(result && result.turns)
-      ? result.turns
-      : [];
-  return sortTurnsChronologically(turns);
+function threadTurnsCursorParam(cursor) {
+  if (!cursor) return "";
+  return typeof cursor === "string" ? cursor : JSON.stringify(cursor);
 }
 
-function expandLoadedHistory(thread) {
-  const currentLimit = visibleTurnLimit(thread);
-  const nextLimit = Math.min((thread.turns || []).length, currentLimit + HISTORY_PAGE_TURNS);
-  thread.mobileVisibleTurnCount = nextLimit;
-  thread.mobileHistoryExpanded = true;
-  thread.mobileHistoryError = "";
-  return nextLimit > currentLimit;
+function turnsArrayFromListResult(result) {
+  if (Array.isArray(result && result.data)) return result.data;
+  if (Array.isArray(result && result.turns)) return result.turns;
+  return [];
 }
 
-function applyOlderTurnsPage(thread, result) {
-  const incomingTurns = turnsFromListResult(result);
-  const beforeIds = new Set((thread.turns || []).map((turn) => turn && turn.id).filter(Boolean));
-  thread.turns = mergeTurnLists(incomingTurns, thread.turns || []);
-  const added = incomingTurns.filter((turn) => turn && turn.id && !beforeIds.has(turn.id)).length;
-  thread.mobileHistoryExpanded = true;
-  thread.mobileVisibleTurnCount = Math.min((thread.turns || []).length, visibleTurnLimit(thread) + Math.max(added, incomingTurns.length ? HISTORY_PAGE_TURNS : 0));
-  thread.mobileOlderTurnsCursor = result && result.nextCursor ? String(result.nextCursor) : "";
-  thread.mobileHasOlderTurns = Boolean(thread.mobileOlderTurnsCursor);
-  thread.mobileHistoryExhausted = !thread.mobileOlderTurnsCursor;
-  thread.mobileHistoryError = "";
-  if (added > 0 && Number(thread.mobileOmittedTurnCount || 0) > 0) {
-    thread.mobileOmittedTurnCount = Math.max(0, Number(thread.mobileOmittedTurnCount || 0) - added);
-  }
-  return added;
+function preserveConversationScrollAfterPrepend(previousScrollTop, previousScrollHeight) {
+  const conversation = $("conversation");
+  if (!conversation) return;
+  const nextScrollHeight = conversation.scrollHeight;
+  const delta = Math.max(0, nextScrollHeight - Number(previousScrollHeight || 0));
+  if (delta <= 0) return;
+  markProgrammaticConversationScroll();
+  conversation.scrollTop = Number(previousScrollTop || 0) + delta;
+  syncConversationScrollPosition();
+  scheduleScrollToBottomButtonUpdate();
 }
 
-async function loadOlderTurns() {
+async function loadOlderThreadTurns(options = {}) {
   const thread = state.currentThread;
-  const threadId = state.currentThreadId || (thread && thread.id);
-  if (!thread || !threadId || thread.mobileHistoryLoading) return;
-  if (loadedHistoryCanExpand(thread)) {
-    if (expandLoadedHistory(thread)) renderCurrentThread({ preserveScroll: true });
-    return;
-  }
-  const cursor = olderTurnsCursorFromThread(thread);
-  if (!cursor) return;
-  const seq = state.historyLoadSeq + 1;
-  state.historyLoadSeq = seq;
-  thread.mobileHistoryLoading = true;
-  thread.mobileHistoryError = "";
-  renderCurrentThread();
+  const threadId = state.currentThreadId || (thread && thread.id) || "";
+  const cursor = thread && thread.mobileOlderTurnsCursor;
+  if (!thread || !threadId || !cursor || state.threadHistoryBusy) return;
+  const preserveScroll = Boolean(options.preserveScroll);
+  const conversation = $("conversation");
+  const previousScrollTop = preserveScroll && conversation ? conversation.scrollTop : 0;
+  const previousScrollHeight = preserveScroll && conversation ? conversation.scrollHeight : 0;
+  state.threadHistoryBusy = true;
+  state.threadHistoryError = "";
+  renderCurrentThread({ stickToBottom: false });
   try {
     const params = new URLSearchParams({
-      limit: String(HISTORY_PAGE_TURNS),
+      limit: String(MAX_VISIBLE_TURNS),
       sortDirection: "desc",
-      cursor,
+      cursor: threadTurnsCursorParam(cursor),
     });
-    const result = await api(`/api/threads/${encodeURIComponent(threadId)}/turns?${params}`, { timeoutMs: 20000 });
-    if (seq !== state.historyLoadSeq || state.currentThreadId !== threadId || state.currentThread !== thread) return;
-    thread.mobileHistoryLoading = false;
-    applyOlderTurnsPage(thread, result);
-    renderCurrentThread({ preserveScroll: true });
+    const result = await api(`/api/threads/${encodeURIComponent(threadId)}/turns?${params.toString()}`, {
+      timeoutMs: 30000,
+    });
+    if (state.currentThreadId !== threadId || !state.currentThread) return;
+    const incomingTurns = sortTurnsForDisplay(turnsArrayFromListResult(result));
+    const existingTurns = Array.isArray(state.currentThread.turns) ? state.currentThread.turns : [];
+    const existingById = new Map(existingTurns.map((turn) => [String(turn && turn.id || ""), turn]));
+    const mergedById = new Map();
+    let newlyLoadedTurnCount = 0;
+    for (const incomingTurn of incomingTurns) {
+      if (!incomingTurn || !incomingTurn.id) continue;
+      const existingTurn = existingById.get(String(incomingTurn.id));
+      if (!existingTurn) newlyLoadedTurnCount += 1;
+      mergedById.set(String(incomingTurn.id), existingTurn ? mergeTurnPreservingVisibleItems(existingTurn, incomingTurn) : incomingTurn);
+    }
+    for (const existingTurn of existingTurns) {
+      if (!existingTurn || !existingTurn.id) continue;
+      if (!mergedById.has(String(existingTurn.id))) mergedById.set(String(existingTurn.id), existingTurn);
+    }
+    state.currentThread.turns = sortTurnsForDisplay(Array.from(mergedById.values())).slice(-MAX_EXPANDED_VISIBLE_TURNS);
+    state.currentThread.mobileHistoryExpanded = true;
+    if (newlyLoadedTurnCount > 0) {
+      state.currentThread.mobileOmittedTurnCount = Math.max(0, Number(state.currentThread.mobileOmittedTurnCount || 0) - newlyLoadedTurnCount);
+    }
+    state.currentThread.mobileOlderTurnsCursor = result && result.nextCursor ? result.nextCursor : null;
+    state.currentThread.mobileNewerTurnsCursor = result && result.backwardsCursor ? result.backwardsCursor : state.currentThread.mobileNewerTurnsCursor;
+    markIdleActivity("History loaded");
   } catch (err) {
-    if (seq !== state.historyLoadSeq || state.currentThreadId !== threadId || state.currentThread !== thread) return;
-    thread.mobileHistoryLoading = false;
-    thread.mobileHistoryError = err.message || String(err);
-    renderCurrentThread();
+    state.threadHistoryError = `Older history failed: ${normalizeClientErrorMessage(err && err.message ? err.message : String(err)) || String(err && err.message || err)}`;
+    showError(new Error(state.threadHistoryError));
+  } finally {
+    state.threadHistoryBusy = false;
+    renderCurrentThread({ stickToBottom: false });
+    if (preserveScroll && state.currentThreadId === threadId) {
+      preserveConversationScrollAfterPrepend(previousScrollTop, previousScrollHeight);
+    }
   }
+}
+
+function maybeLoadOlderThreadTurnsFromScroll() {
+  const conversation = $("conversation");
+  const thread = state.currentThread;
+  if (!conversation || !thread || !thread.mobileOlderTurnsCursor || state.threadHistoryBusy) return;
+  if (!hasRecentConversationScrollIntent()) return;
+  if (conversation.scrollTop > THREAD_HISTORY_TOP_LOAD_PX) return;
+  loadOlderThreadTurns({ preserveScroll: true, source: "scroll-top" }).catch(showError);
 }
 
 function scheduleCurrentThreadRefresh(delay = 600) {
@@ -3470,8 +5902,26 @@ function scheduleCurrentThreadRefresh(delay = 600) {
   }, delay);
 }
 
+function schedulePostCompletionThreadRefreshes(threadId, delays = [700, 2400]) {
+  const id = String(threadId || "");
+  if (!id) return;
+  state.postCompletionRefreshTimers.forEach((timer) => clearTimeout(timer));
+  state.postCompletionRefreshTimers = delays.map((delay) => {
+    const timer = setTimeout(() => {
+      state.postCompletionRefreshTimers = state.postCompletionRefreshTimers.filter((entry) => entry !== timer);
+    if (document.visibilityState === "hidden") return;
+    if (state.currentThreadId !== id) return;
+    refreshCurrentThread().catch(showError);
+    }, delay);
+    return timer;
+  });
+}
+
 function abortCurrentThreadRefresh() {
   clearTimeout(state.refreshTimer);
+  state.postCompletionRefreshTimers.forEach((timer) => clearTimeout(timer));
+  state.postCompletionRefreshTimers = [];
+  clearUsageBackfillRefresh();
   clearTimeout(state.pollTimer);
   if (state.refreshThreadController) {
     state.refreshThreadController.abort();
@@ -3496,27 +5946,6 @@ function scheduleLivePollIfNeeded(delay = 2600) {
   }, nextDelay);
 }
 
-function closeThreadActions(exceptThreadId = "") {
-  const keep = String(exceptThreadId || "");
-  if (state.openThreadActionId && state.openThreadActionId !== keep) state.openThreadActionId = "";
-  document.querySelectorAll("[data-thread-row]").forEach((row) => {
-    const open = keep && row.dataset.threadRow === keep;
-    row.classList.toggle("swipe-open", Boolean(open));
-    row.style.removeProperty("--thread-swipe-x");
-    const actions = row.querySelector(".thread-row-actions");
-    if (actions) actions.setAttribute("aria-hidden", open ? "false" : "true");
-  });
-}
-
-function setThreadActionOpen(threadId, open) {
-  state.openThreadActionId = open ? String(threadId || "") : "";
-  closeThreadActions(state.openThreadActionId);
-}
-
-function applyThreadActionState() {
-  closeThreadActions(state.openThreadActionId);
-}
-
 function handleThreadCardClick(event) {
   const button = event.currentTarget;
   const threadId = button && button.dataset.thread;
@@ -3528,31 +5957,20 @@ function handleThreadCardClick(event) {
     return;
   }
   if (Date.now() >= state.suppressThreadClickUntil) state.suppressThreadClickThreadId = "";
-  if (state.openThreadActionId) {
-    event.preventDefault();
-    event.stopPropagation();
-    closeThreadActions();
-    return;
-  }
   loadThread(threadId, { source: "thread-list" }).catch(showError);
-}
-
-function suppressThreadClickAfterSwipe(event) {
-  if (Date.now() >= state.suppressThreadClickUntil) {
-    state.suppressThreadClickThreadId = "";
-    return;
-  }
-  if (event.target.closest("[data-thread-archive]")) return;
-  const row = event.target.closest("[data-thread-row]");
-  if (!row) return;
-  const threadId = row.dataset.threadRow || "";
-  if (state.suppressThreadClickThreadId && state.suppressThreadClickThreadId !== threadId) return;
-  event.preventDefault();
-  event.stopPropagation();
 }
 
 function isMobileViewport() {
   return isMenuOverlayMode();
+}
+
+function isAndroidBrowser() {
+  const ua = String(navigator.userAgent || navigator.vendor || "").toLowerCase();
+  return ua.includes("android");
+}
+
+function sidebarEdgeSwipeStartLimitPx() {
+  return isAndroidBrowser() ? ANDROID_SIDEBAR_EDGE_SWIPE_PX : SIDEBAR_EDGE_SWIPE_PX;
 }
 
 function closeSidebarMenu() {
@@ -3561,6 +5979,41 @@ function closeSidebarMenu() {
   sidebar.classList.remove("open", "edge-dragging");
   sidebar.style.removeProperty("--sidebar-edge-x");
   state.sidebarEdgeSwipe = null;
+  const settingsPanel = $("themeSettingsPanel");
+  const settingsToggle = $("themeSettingsToggle");
+  if (settingsPanel) settingsPanel.classList.add("hidden");
+  if (settingsToggle) settingsToggle.setAttribute("aria-expanded", "false");
+  publishPluginNavigationState();
+}
+
+function isHermesPluginPrimaryPage() {
+  return isHermesEmbedMode() && !state.currentThreadId && !state.newThreadDraft;
+}
+
+function syncHermesPluginPageLevel() {
+  if (!isHermesEmbedMode()) return;
+  document.documentElement.classList.toggle("embed-hermes-primary", isHermesPluginPrimaryPage());
+}
+
+function showHermesPluginPrimaryPage() {
+  if (!isHermesEmbedMode()) return false;
+  clearCurrentThreadSelection();
+  state.newThreadDraft = false;
+  const sidebar = $("sidebar");
+  if (sidebar) {
+    sidebar.classList.remove("open", "edge-dragging");
+    sidebar.style.removeProperty("--sidebar-edge-x");
+  }
+  state.sidebarEdgeSwipe = null;
+  renderComposerSettings();
+  renderThreads();
+  renderCurrentThread();
+  updateComposerControls();
+  restoreConnectionState();
+  syncHermesPluginPageLevel();
+  publishPluginNavigationState({ force: true });
+  refreshSidebarListAfterOpen();
+  return true;
 }
 
 function refreshSidebarListAfterOpen() {
@@ -3580,6 +6033,10 @@ function refreshSidebarListAfterOpen() {
 }
 
 function openSidebarMenu() {
+  if (isHermesEmbedMode()) {
+    showHermesPluginPrimaryPage();
+    return;
+  }
   const sidebar = $("sidebar");
   if (!sidebar) return;
   sidebar.classList.remove("edge-dragging");
@@ -3587,6 +6044,72 @@ function openSidebarMenu() {
   sidebar.classList.add("open");
   state.sidebarEdgeSwipe = null;
   refreshSidebarListAfterOpen();
+  publishPluginNavigationState({ force: true });
+}
+
+function androidBackToSidebarAvailable() {
+  const app = $("app");
+  return Boolean(isAndroidBrowser()
+    && isMobileViewport()
+    && !isHermesEmbedMode()
+    && state.key
+    && app
+    && !app.classList.contains("hidden")
+    && !filePreviewOpen()
+    && !mermaidPreviewOpen()
+    && !state.renameThreadId
+    && !createWorkspaceDialogOpen()
+    && !updatePanelOpen()
+    && !state.threadActionMenuId
+    && !state.continuationDialogThreadId
+    && !state.sharedRestartDialogOpen);
+}
+
+function currentHistoryStateObject() {
+  return (window.history && window.history.state && typeof window.history.state === "object")
+    ? window.history.state
+    : {};
+}
+
+function androidBackSidebarStateKind(value = null) {
+  const source = value || currentHistoryStateObject();
+  return String(source && source[ANDROID_BACK_SIDEBAR_STATE] || "");
+}
+
+function ensureAndroidBackToSidebarSentinel() {
+  if (!androidBackToSidebarAvailable()) {
+    state.androidBackSidebarSentinelReady = false;
+    return;
+  }
+  try {
+    const currentState = currentHistoryStateObject();
+    const currentKind = androidBackSidebarStateKind(currentState);
+    if (currentKind === ANDROID_BACK_SIDEBAR_TOP) {
+      state.androidBackSidebarSentinelReady = true;
+      return;
+    }
+    if (currentKind !== ANDROID_BACK_SIDEBAR_BASE) {
+      window.history.replaceState(Object.assign({}, currentState, {
+        [ANDROID_BACK_SIDEBAR_STATE]: ANDROID_BACK_SIDEBAR_BASE,
+      }), "", window.location.href);
+    }
+    window.history.pushState(Object.assign({}, currentState, {
+      [ANDROID_BACK_SIDEBAR_STATE]: ANDROID_BACK_SIDEBAR_TOP,
+    }), "", window.location.href);
+    state.androidBackSidebarSentinelReady = true;
+  } catch (_) {
+    state.androidBackSidebarSentinelReady = false;
+  }
+}
+
+function handleAndroidBackToSidebarPopState(event) {
+  state.androidBackSidebarSentinelReady = false;
+  if (!androidBackToSidebarAvailable()) return;
+  const stateKind = androidBackSidebarStateKind(event && event.state);
+  if (stateKind && stateKind !== ANDROID_BACK_SIDEBAR_BASE && stateKind !== ANDROID_BACK_SIDEBAR_TOP) return;
+  if (event && typeof event.preventDefault === "function") event.preventDefault();
+  if (!isSidebarOpen()) openSidebarMenu();
+  window.setTimeout(ensureAndroidBackToSidebarSentinel, 0);
 }
 
 function isSidebarOpen() {
@@ -3596,16 +6119,18 @@ function isSidebarOpen() {
 
 function isInteractiveGestureTarget(target) {
   return Boolean(target && target.closest && target.closest(
-    "a, button, input, textarea, select, label, [contenteditable='true'], .rename-input, .composer, .thread-action-sheet"
+    "a, button, input, textarea, select, label, [contenteditable='true'], .rename-input, .composer, .thread-action-sheet, .continuation-dialog, .update-dialog"
   ));
 }
 
 function beginSidebarEdgeSwipe(event) {
-  if (!isMobileViewport() || isSidebarOpen() || state.renameThreadId || state.threadActionMenuId) return;
+  if (!isMobileViewport() || isHermesEmbedMode() || isSidebarOpen() || state.renameThreadId || createWorkspaceDialogOpen() || updatePanelOpen() || state.threadActionMenuId || state.continuationDialogThreadId) return;
   if (event.touches && event.touches.length > 1) return;
   if (isInteractiveGestureTarget(event.target)) return;
   const touch = primaryTouch(event);
-  if (!touch || touch.clientX > SIDEBAR_EDGE_SWIPE_PX) return;
+  if (!touch || touch.clientX > sidebarEdgeSwipeStartLimitPx()) return;
+  ensureAndroidBackToSidebarSentinel();
+  if (event.cancelable !== false) event.preventDefault();
   const sidebar = $("sidebar");
   state.sidebarEdgeSwipe = {
     startX: touch.clientX,
@@ -3719,7 +6244,245 @@ function subagentSwipeAvailable() {
   return Boolean(state.currentThread);
 }
 
-function renderSubagentPanel() {
+function sideChatThreadId() {
+  return String(state.currentThreadId || state.currentThread && state.currentThread.id || "");
+}
+
+function defaultSideChatState(threadId) {
+  return {
+    threadId: String(threadId || ""),
+    version: 0,
+    messages: [],
+    draft: { text: "", updatedAt: "" },
+    candidates: [],
+    queue: null,
+    audit: { createdAt: "", updatedAt: "" },
+    persistence: "server",
+  };
+}
+
+function normalizeSideChatState(input, threadId = "") {
+  const source = input && typeof input === "object" ? input : {};
+  const id = String(source.threadId || threadId || "");
+  return {
+    threadId: id,
+    version: Math.max(0, Number(source.version) || 0),
+    messages: Array.isArray(source.messages) ? source.messages.filter(Boolean) : [],
+    draft: {
+      text: String(source.draft && source.draft.text || ""),
+      updatedAt: String(source.draft && source.draft.updatedAt || ""),
+    },
+    candidates: Array.isArray(source.candidates) ? source.candidates.filter(Boolean) : [],
+    queue: source.queue && typeof source.queue === "object" ? source.queue : null,
+    audit: {
+      createdAt: String(source.audit && source.audit.createdAt || ""),
+      updatedAt: String(source.audit && source.audit.updatedAt || ""),
+    },
+    persistence: "server",
+  };
+}
+
+function setSideChatState(threadId, sideChat) {
+  const id = String(threadId || sideChat && sideChat.threadId || "");
+  if (!id) return defaultSideChatState("");
+  const normalized = normalizeSideChatState(sideChat, id);
+  state.threadSideChats.set(id, normalized);
+  return normalized;
+}
+
+function sideChatStateForThread(threadId = sideChatThreadId()) {
+  const id = String(threadId || "");
+  if (!id) return defaultSideChatState("");
+  return state.threadSideChats.get(id) || defaultSideChatState(id);
+}
+
+function sideChatApiPath(threadId, suffix = "") {
+  return `/api/threads/${encodeURIComponent(threadId)}/side-chat${suffix}`;
+}
+
+function sideChatDraftTextarea() {
+  const panel = $("subagentPanel");
+  if (!panel) return null;
+  const textarea = panel.querySelector("[data-side-chat-draft]");
+  return textarea && textarea.tagName === "TEXTAREA" ? textarea : null;
+}
+
+function ensureSideChatDraftVisible() {
+  const textarea = sideChatDraftTextarea();
+  if (!textarea || document.activeElement !== textarea) return;
+  const form = textarea.closest("[data-side-chat-form]");
+  const panel = $("subagentPanel");
+  try {
+    if (form) form.scrollIntoView({ block: "nearest", inline: "nearest" });
+    else textarea.scrollIntoView({ block: "nearest", inline: "nearest" });
+  } catch (_) {
+    // Older WebKit builds can throw for detached nodes during iframe relayout.
+  }
+  if (!panel || !form) return;
+  const panelRect = panel.getBoundingClientRect();
+  const formRect = form.getBoundingClientRect();
+  const overflow = Math.ceil(formRect.bottom - panelRect.bottom + 8);
+  if (overflow > 0) panel.scrollTop = Math.max(0, Number(panel.scrollTop || 0) + overflow);
+}
+
+function currentSideChatDraftText(threadId = sideChatThreadId()) {
+  const textarea = sideChatDraftTextarea();
+  if (textarea && String(textarea.dataset.threadId || "") === String(threadId || "")) return textarea.value;
+  return sideChatStateForThread(threadId).draft.text || "";
+}
+
+function truncateSideChatText(text) {
+  const value = String(text || "");
+  if (value.length <= SIDE_CHAT_DRAFT_MAX_CHARS) return value;
+  return value.slice(0, SIDE_CHAT_DRAFT_MAX_CHARS);
+}
+
+async function loadSideChat(threadId = sideChatThreadId(), options = {}) {
+  const id = String(threadId || "");
+  if (!id) return null;
+  const silent = options.silent === true;
+  if (!silent) state.sideChatError = "";
+  state.sideChatLoadingThreadId = id;
+  if (state.subagentPanelOpen && !silent) updateSubagentPanelUi({ force: true });
+  try {
+    const result = await api(sideChatApiPath(id), { timeoutMs: 20000 });
+    const sideChat = setSideChatState(id, result && result.sideChat || null);
+    if (state.sideChatLoadingThreadId === id) state.sideChatLoadingThreadId = "";
+    if (state.sideChatError && sideChatThreadId() === id) state.sideChatError = "";
+    if (state.subagentPanelOpen && sideChatThreadId() === id) updateSubagentPanelUi({ force: true });
+    return sideChat;
+  } catch (err) {
+    if (state.sideChatLoadingThreadId === id) state.sideChatLoadingThreadId = "";
+    if (sideChatThreadId() === id) state.sideChatError = normalizeClientErrorMessage(err && err.message || String(err));
+    if (state.subagentPanelOpen && sideChatThreadId() === id) updateSubagentPanelUi({ force: true });
+    throw err;
+  }
+}
+
+async function saveSideChatDraft(threadId, text, options = {}) {
+  const id = String(threadId || "");
+  if (!id) return null;
+  const nextText = truncateSideChatText(text);
+  const result = await api(sideChatApiPath(id, "/draft"), {
+    method: "PUT",
+    body: JSON.stringify({ text: nextText }),
+    timeoutMs: 20000,
+  });
+  const sideChat = setSideChatState(id, result && result.sideChat || null);
+  if (state.sideChatError && sideChatThreadId() === id) state.sideChatError = "";
+  if (options.render !== false && state.subagentPanelOpen && sideChatThreadId() === id) updateSubagentPanelUi({ force: true });
+  return sideChat;
+}
+
+function scheduleSideChatDraftSave(threadId = sideChatThreadId(), text = currentSideChatDraftText(threadId)) {
+  const id = String(threadId || "");
+  if (!id) return;
+  const sideChat = sideChatStateForThread(id);
+  sideChat.draft = Object.assign({}, sideChat.draft || {}, { text: truncateSideChatText(text) });
+  state.threadSideChats.set(id, sideChat);
+  clearTimeout(state.sideChatDraftSaveTimer);
+  const seq = state.sideChatDraftSaveSeq + 1;
+  state.sideChatDraftSaveSeq = seq;
+  state.sideChatDraftSaveTimer = setTimeout(() => {
+    state.sideChatDraftSaveTimer = null;
+    saveSideChatDraft(id, sideChatStateForThread(id).draft.text, { render: false }).catch((err) => {
+      if (seq !== state.sideChatDraftSaveSeq) return;
+      if (sideChatThreadId() === id) {
+        state.sideChatError = normalizeClientErrorMessage(err && err.message || String(err));
+        updateSubagentPanelUi({ force: true });
+      }
+    });
+  }, SIDE_CHAT_DRAFT_SAVE_DEBOUNCE_MS);
+}
+
+function flushSideChatDraftNow() {
+  const id = sideChatThreadId();
+  if (!id) return Promise.resolve(null);
+  const text = currentSideChatDraftText(id);
+  clearTimeout(state.sideChatDraftSaveTimer);
+  state.sideChatDraftSaveTimer = null;
+  return saveSideChatDraft(id, text, { render: false }).catch((err) => {
+    state.sideChatError = normalizeClientErrorMessage(err && err.message || String(err));
+    return null;
+  });
+}
+
+function sideChatStatusLabel(status) {
+  return {
+    draft: "草稿",
+    queued: "已排队",
+    applied: "已发送",
+    cancelled: "已取消",
+    sending: "发送中",
+    sent: "已发送",
+    failed: "失败",
+  }[String(status || "").toLowerCase()] || "草稿";
+}
+
+function sideChatQueueSummary(queue) {
+  if (!queue) return "";
+  const status = sideChatStatusLabel(queue.status);
+  const mode = queue.mode === "autoSendWhenIdle" ? "完成后自动发送" : "等待确认";
+  return `${status} · ${mode}`;
+}
+
+function sideChatTimeLabel(value) {
+  const text = String(value || "");
+  const ms = Date.parse(text);
+  if (!Number.isFinite(ms)) return "";
+  return formatTime(Math.floor(ms / 1000), state.nowMs);
+}
+
+function sideChatBusy(key) {
+  return Boolean(key && state.sideChatBusyKey === key);
+}
+
+function sideChatPanelRenderSignature() {
+  const threadId = sideChatThreadId();
+  const sideChat = sideChatStateForThread(threadId);
+  const messages = sideChat.messages.map((message) => [
+    message.id,
+    message.role,
+    String(message.text || "").length,
+    message.createdAt,
+  ].join(":")).join(",");
+  const candidates = sideChat.candidates.map((candidate) => [
+    candidate.id,
+    candidate.status,
+    candidate.updatedAt,
+    String(candidate.body || "").length,
+    candidate.appliedTurnId || "",
+  ].join(":")).join(",");
+  const queue = sideChat.queue ? [
+    sideChat.queue.candidateId,
+    sideChat.queue.mode,
+    sideChat.queue.status,
+    sideChat.queue.updatedAt,
+    String(sideChat.queue.error || "").length,
+  ].join(":") : "";
+  const turn = currentSubagentTurn();
+  const subagents = currentSubagentItems().map((item) => [
+    item.id || item.itemId || "",
+    item.tool || item.name || "",
+    statusText(item.status),
+    collabAgentThreadText(item),
+    String(collabAgentTaskText(item) || "").length,
+  ].join(":")).join(",");
+  return [
+    threadId,
+    state.activeTurnId || "",
+    state.sideChatLoadingThreadId === threadId ? "loading" : "",
+    state.sideChatError || "",
+    state.sideChatBusyKey || "",
+    messages,
+    candidates,
+    queue,
+    turn && turn.id || "",
+    subagents,
+  ].join("|");
+}
+
+function renderSubagentStatusWindow() {
   const turn = currentSubagentTurn();
   const items = currentSubagentItems();
   const rows = items.map((item, index) => {
@@ -3743,7 +6506,7 @@ function renderSubagentPanel() {
     </article>`;
   }).join("");
   const empty = items.length ? "" : `<div class="subagent-empty">当前线程暂无正在进行的 Subagent。</div>`;
-  return `<div class="subagent-status-window">
+  return `<section class="subagent-status-window" aria-label="Subagent 状态">
     <div class="subagent-status-header">
       <div>
         <div class="subagent-status-heading">Subagent 状态</div>
@@ -3752,38 +6515,392 @@ function renderSubagentPanel() {
       <button class="subagent-window-close" type="button" data-subagent-panel-close aria-label="关闭 Subagent 状态">×</button>
     </div>
     <div class="subagent-status-list">${rows}${empty}</div>
+  </section>`;
+}
+
+function renderSideChatMessage(message) {
+  const role = String(message && message.role || "user").toLowerCase();
+  const text = String(message && message.text || "");
+  const time = sideChatTimeLabel(message && message.createdAt);
+  return `<article class="side-chat-message ${escapeHtml(role)}">
+    <div class="side-chat-message-meta">
+      <span>${escapeHtml(role === "assistant" ? "侧聊" : "我")}</span>
+      ${time ? `<time>${escapeHtml(time)}</time>` : ""}
+    </div>
+    <div class="side-chat-message-text">${escapeHtml(text)}</div>
+  </article>`;
+}
+
+function renderSideChatCandidate(candidate, sideChat) {
+  const id = String(candidate && candidate.id || "");
+  const status = String(candidate && candidate.status || "draft").toLowerCase();
+  const body = String(candidate && candidate.body || "");
+  const queue = sideChat.queue && sideChat.queue.candidateId === id ? sideChat.queue : null;
+  const busy = sideChatBusy(`candidate:${id}`) || sideChatBusy(`apply:${id}`) || sideChatBusy(`queue:${id}`) || sideChatBusy(`cancel:${id}`);
+  const running = Boolean(state.activeTurnId);
+  const canApply = (status === "draft" || status === "queued") && !running;
+  const canQueue = status === "draft";
+  const canCancel = status === "draft" || status === "queued";
+  const appliedTurn = String(candidate && candidate.appliedTurnId || "");
+  const queueSummary = queue ? sideChatQueueSummary(queue) : sideChatStatusLabel(status);
+  const error = queue && queue.status === "failed" && queue.error ? `<div class="side-chat-candidate-error">${escapeHtml(queue.error)}</div>` : "";
+  return `<article class="side-chat-candidate ${escapeHtml(status)}">
+    <div class="side-chat-candidate-main">
+      <div class="side-chat-candidate-title">${escapeHtml(candidate && candidate.title || "候选指令")}</div>
+      <div class="side-chat-candidate-status">${escapeHtml(queueSummary)}${appliedTurn ? ` · ${escapeHtml(truncateMiddle(appliedTurn, 24, "turn"))}` : ""}</div>
+      <div class="side-chat-candidate-body">${escapeHtml(truncateMiddle(body, 420, "candidate"))}</div>
+      ${error}
+    </div>
+    <div class="side-chat-candidate-actions">
+      ${canApply ? `<button type="button" data-side-chat-action="apply" data-candidate-id="${escapeHtml(id)}"${busy ? " disabled" : ""}>发送主线程</button>` : ""}
+      ${running && status === "draft" ? `<button type="button" data-side-chat-action="queue" data-candidate-id="${escapeHtml(id)}"${busy ? " disabled" : ""}>完成后发送</button>` : ""}
+      ${!running && canQueue && status !== "queued" ? `<button type="button" data-side-chat-action="queue" data-candidate-id="${escapeHtml(id)}"${busy ? " disabled" : ""}>排队</button>` : ""}
+      ${canCancel ? `<button type="button" data-side-chat-action="cancel" data-candidate-id="${escapeHtml(id)}"${busy ? " disabled" : ""}>取消</button>` : ""}
+    </div>
+  </article>`;
+}
+
+function renderSideChatPanel() {
+  const threadId = sideChatThreadId();
+  const sideChat = sideChatStateForThread(threadId);
+  const loading = state.sideChatLoadingThreadId === threadId;
+  const messages = sideChat.messages.map(renderSideChatMessage).join("");
+  const candidates = sideChat.candidates.slice().reverse().map((candidate) => renderSideChatCandidate(candidate, sideChat)).join("");
+  const queue = sideChat.queue && sideChat.queue.status !== "sent" && sideChat.queue.status !== "cancelled"
+    ? `<div class="side-chat-queue ${escapeHtml(sideChat.queue.status || "queued")}">${escapeHtml(sideChatQueueSummary(sideChat.queue))}</div>`
+    : "";
+  const error = state.sideChatError ? `<div class="side-chat-error">${escapeHtml(state.sideChatError)}</div>` : "";
+  const transcript = messages || `<div class="side-chat-empty">暂无侧聊内容。</div>`;
+  const candidateList = candidates || `<div class="side-chat-empty compact">暂无候选指令。</div>`;
+  const draftText = sideChat.draft && sideChat.draft.text || "";
+  const draftEmpty = !String(draftText || "").trim();
+  const busy = Boolean(state.sideChatBusyKey);
+  const loadingLabel = loading ? `<span class="side-chat-saving">同步中</span>` : "";
+  return `<section class="side-chat-section" aria-label="侧边聊天">
+    <div class="side-chat-header">
+      <div>
+        <div class="side-chat-heading">侧边聊天</div>
+        <div class="side-chat-summary">服务器保存 · ${sideChat.messages.length.toLocaleString()} 条</div>
+      </div>
+      ${loadingLabel}
+    </div>
+    ${queue}
+    ${error}
+    <div class="side-chat-scroll">
+      <div class="side-chat-transcript">${transcript}</div>
+      <div class="side-chat-candidates">${candidateList}</div>
+    </div>
+    <form class="side-chat-form" data-side-chat-form>
+      <textarea data-side-chat-draft data-thread-id="${escapeHtml(threadId)}" rows="3" maxlength="${SIDE_CHAT_DRAFT_MAX_CHARS}" placeholder="整理想法，不进入主线程">${escapeHtml(draftText)}</textarea>
+      <div class="side-chat-form-actions">
+        <button type="submit" data-side-chat-action="message"${busy || draftEmpty ? " disabled" : ""}>保存想法</button>
+        <button type="button" data-side-chat-action="candidate"${busy || draftEmpty ? " disabled" : ""}>存为候选</button>
+        <button type="button" data-side-chat-action="clear"${busy || (!sideChat.messages.length && !sideChat.candidates.length && draftEmpty) ? " disabled" : ""}>清空</button>
+      </div>
+    </form>
+  </section>`;
+}
+
+function renderSubagentPanel() {
+  return `<div class="thread-side-panel">
+    ${renderSubagentStatusWindow()}
+    ${renderSideChatPanel()}
   </div>`;
 }
 
-function updateSubagentPanelUi() {
+function updateSubagentPanelUi(options = {}) {
   const panel = $("subagentPanel");
   if (!panel) return;
   if (!state.subagentPanelOpen || !subagentSwipeAvailable()) {
     state.subagentPanelOpen = false;
     panel.classList.add("hidden");
     panel.innerHTML = "";
+    panel.dataset.renderSignature = "";
+    state.sideChatRenderSignature = "";
     return;
   }
+  const signature = sideChatPanelRenderSignature();
+  if (options.force !== true && panel.dataset.renderSignature === signature) return;
   panel.classList.remove("hidden");
   panel.innerHTML = renderSubagentPanel();
+  panel.dataset.renderSignature = signature;
+  state.sideChatRenderSignature = signature;
   panel.querySelectorAll("[data-subagent-panel-close]").forEach((button) => {
     button.addEventListener("click", () => {
       state.subagentPanelOpen = false;
       updateSubagentPanelUi();
     });
   });
+  const form = panel.querySelector("[data-side-chat-form]");
+  if (form) form.addEventListener("submit", submitSideChatMessage);
+  const textarea = sideChatDraftTextarea();
+  if (textarea) {
+    textarea.addEventListener("input", handleSideChatDraftInput);
+    textarea.addEventListener("focus", () => requestAnimationFrame(ensureSideChatDraftVisible));
+  }
+  panel.querySelectorAll("[data-side-chat-action]").forEach((button) => {
+    if (button.closest("[data-side-chat-form]") && button.type === "submit") return;
+    button.addEventListener("click", handleSideChatActionClick);
+  });
+}
+
+function refreshSideChatFormButtons() {
+  const textarea = sideChatDraftTextarea();
+  if (!textarea) return;
+  const form = textarea.closest("[data-side-chat-form]");
+  if (!form) return;
+  const draftEmpty = !textarea.value.trim();
+  form.querySelectorAll("[data-side-chat-action='message'], [data-side-chat-action='candidate']").forEach((button) => {
+    button.disabled = Boolean(state.sideChatBusyKey) || draftEmpty;
+  });
+}
+
+function setSideChatBusy(key) {
+  state.sideChatBusyKey = String(key || "");
+  updateSubagentPanelUi({ force: true });
+}
+
+function applySideChatResult(threadId, result) {
+  if (result && result.state) return setSideChatState(threadId, result.state);
+  if (result && result.sideChat) return setSideChatState(threadId, result.sideChat);
+  return sideChatStateForThread(threadId);
+}
+
+function handleSideChatDraftInput(event) {
+  const textarea = event && event.currentTarget;
+  if (!textarea) return;
+  const threadId = String(textarea.dataset.threadId || sideChatThreadId());
+  const text = truncateSideChatText(textarea.value);
+  if (text !== textarea.value) textarea.value = text;
+  scheduleSideChatDraftSave(threadId, text);
+  refreshSideChatFormButtons();
+  ensureSideChatDraftVisible();
+}
+
+function installCodexMobileVisualHarnessFacade() {
+  if (!isHermesEmbedMode() || window.__codexMobileVisualHarness) return;
+  Object.defineProperty(window, "__codexMobileVisualHarness", {
+    configurable: false,
+    enumerable: false,
+    value: Object.freeze({
+      clientBuildId: () => CLIENT_BUILD_ID,
+      currentThreadId: () => String(state.currentThreadId || ""),
+      hostViewport: () => state.pluginHostViewport || null,
+      sideChatPanelOpen: () => Boolean(state.subagentPanelOpen),
+      setSideChatPanelOpen: (open) => {
+        state.subagentPanelOpen = Boolean(open);
+        updateSubagentPanelUi({ force: true });
+        return Boolean(state.subagentPanelOpen);
+      },
+      openThread: (threadId) => loadThread(String(threadId || ""), { source: "visual-harness" }),
+      loadSideChat: (threadId) => loadSideChat(String(threadId || sideChatThreadId()), { silent: true }),
+      ensureSideChatDraftVisible,
+    }),
+  });
+}
+
+async function submitSideChatMessage(event) {
+  if (event && typeof event.preventDefault === "function") event.preventDefault();
+  const threadId = sideChatThreadId();
+  const text = currentSideChatDraftText(threadId).trim();
+  if (!threadId || !text || state.sideChatBusyKey) return;
+  setSideChatBusy("message");
+  try {
+    clearTimeout(state.sideChatDraftSaveTimer);
+    state.sideChatDraftSaveTimer = null;
+    const result = await api(sideChatApiPath(threadId, "/messages"), {
+      method: "POST",
+      body: JSON.stringify({
+        role: "user",
+        text,
+        idempotencyKey: createSubmissionId(),
+      }),
+      timeoutMs: 20000,
+    });
+    applySideChatResult(threadId, result);
+    state.sideChatError = "";
+    markActivity("侧聊已保存");
+  } catch (err) {
+    state.sideChatError = normalizeClientErrorMessage(err && err.message || String(err));
+    showError(err);
+  } finally {
+    setSideChatBusy("");
+    updateSubagentPanelUi({ force: true });
+  }
+}
+
+async function createSideChatCandidateFromDraft() {
+  const threadId = sideChatThreadId();
+  const text = currentSideChatDraftText(threadId).trim();
+  if (!threadId || !text || state.sideChatBusyKey) return;
+  setSideChatBusy("candidate");
+  try {
+    clearTimeout(state.sideChatDraftSaveTimer);
+    state.sideChatDraftSaveTimer = null;
+    const result = await api(sideChatApiPath(threadId, "/candidates"), {
+      method: "POST",
+      body: JSON.stringify({
+        body: text,
+        idempotencyKey: createSubmissionId(),
+      }),
+      timeoutMs: 20000,
+    });
+    applySideChatResult(threadId, result);
+    await saveSideChatDraft(threadId, "", { render: false });
+    state.sideChatError = "";
+    markActivity("候选已保存");
+  } catch (err) {
+    state.sideChatError = normalizeClientErrorMessage(err && err.message || String(err));
+    showError(err);
+  } finally {
+    setSideChatBusy("");
+    updateSubagentPanelUi({ force: true });
+  }
+}
+
+async function queueSideChatCandidate(candidateId, mode = "autoSendWhenIdle") {
+  const threadId = sideChatThreadId();
+  const id = String(candidateId || "");
+  if (!threadId || !id || state.sideChatBusyKey) return;
+  setSideChatBusy(`queue:${id}`);
+  try {
+    const result = await api(sideChatApiPath(threadId, `/candidates/${encodeURIComponent(id)}/queue`), {
+      method: "POST",
+      body: JSON.stringify({
+        mode,
+        idempotencyKey: `sidechat:${threadId}:${id}:${mode}`,
+      }),
+      timeoutMs: 20000,
+    });
+    applySideChatResult(threadId, result);
+    state.sideChatError = "";
+    markActivity(mode === "autoSendWhenIdle" ? "侧聊已排队" : "候选已排队");
+  } catch (err) {
+    state.sideChatError = normalizeClientErrorMessage(err && err.message || String(err));
+    showError(err);
+  } finally {
+    setSideChatBusy("");
+    updateSubagentPanelUi({ force: true });
+  }
+}
+
+async function applySideChatCandidate(candidateId) {
+  const threadId = sideChatThreadId();
+  const id = String(candidateId || "");
+  if (!threadId || !id || state.sideChatBusyKey) return;
+  if (state.activeTurnId) {
+    await queueSideChatCandidate(id, "autoSendWhenIdle");
+    return;
+  }
+  setSideChatBusy(`apply:${id}`);
+  try {
+    const result = await api(sideChatApiPath(threadId, `/candidates/${encodeURIComponent(id)}/apply`), {
+      method: "POST",
+      body: JSON.stringify({
+        mode: "confirmWhenIdle",
+        idempotencyKey: `sidechat:${threadId}:${id}:apply`,
+      }),
+      timeoutMs: 180000,
+    });
+    applySideChatResult(threadId, result);
+    state.sideChatError = "";
+    markActivity("侧聊已发送");
+    scheduleCurrentThreadRefresh(600);
+    scheduleLivePollIfNeeded(1200);
+    loadThreads({ silent: true }).catch(showError);
+  } catch (err) {
+    state.sideChatError = normalizeClientErrorMessage(err && err.message || String(err));
+    showError(err);
+  } finally {
+    setSideChatBusy("");
+    updateSubagentPanelUi({ force: true });
+  }
+}
+
+async function cancelSideChatCandidate(candidateId) {
+  const threadId = sideChatThreadId();
+  const id = String(candidateId || "");
+  if (!threadId || !id || state.sideChatBusyKey) return;
+  setSideChatBusy(`cancel:${id}`);
+  try {
+    const result = await api(sideChatApiPath(threadId, `/candidates/${encodeURIComponent(id)}/cancel`), {
+      method: "POST",
+      body: JSON.stringify({}),
+      timeoutMs: 20000,
+    });
+    applySideChatResult(threadId, result);
+    state.sideChatError = "";
+  } catch (err) {
+    state.sideChatError = normalizeClientErrorMessage(err && err.message || String(err));
+    showError(err);
+  } finally {
+    setSideChatBusy("");
+    updateSubagentPanelUi({ force: true });
+  }
+}
+
+async function clearSideChat() {
+  const threadId = sideChatThreadId();
+  if (!threadId || state.sideChatBusyKey) return;
+  if (typeof window.confirm === "function" && !window.confirm("清空这个线程的侧聊内容？")) return;
+  setSideChatBusy("clear");
+  try {
+    clearTimeout(state.sideChatDraftSaveTimer);
+    state.sideChatDraftSaveTimer = null;
+    const result = await api(sideChatApiPath(threadId, "/clear"), {
+      method: "POST",
+      body: JSON.stringify({}),
+      timeoutMs: 20000,
+    });
+    applySideChatResult(threadId, result);
+    state.sideChatError = "";
+  } catch (err) {
+    state.sideChatError = normalizeClientErrorMessage(err && err.message || String(err));
+    showError(err);
+  } finally {
+    setSideChatBusy("");
+    updateSubagentPanelUi({ force: true });
+  }
+}
+
+function handleSideChatActionClick(event) {
+  const button = event && event.currentTarget || event && event.target && event.target.closest("[data-side-chat-action]");
+  if (!button) return;
+  const action = String(button.dataset.sideChatAction || "");
+  const candidateId = String(button.dataset.candidateId || "");
+  if (action === "candidate") {
+    createSideChatCandidateFromDraft();
+  } else if (action === "apply") {
+    applySideChatCandidate(candidateId);
+  } else if (action === "queue") {
+    queueSideChatCandidate(candidateId, state.activeTurnId ? "autoSendWhenIdle" : "confirmWhenIdle");
+  } else if (action === "cancel") {
+    cancelSideChatCandidate(candidateId);
+  } else if (action === "clear") {
+    clearSideChat();
+  }
 }
 
 function openSubagentPanelFromGesture() {
   if (!state.currentThread) return;
   state.subagentPanelOpen = true;
   updateSubagentPanelUi();
+  if (!state.threadSideChats.has(sideChatThreadId())) {
+    loadSideChat(sideChatThreadId(), { silent: true }).catch(showError);
+  }
+}
+
+function isHorizontalScrollableGestureTarget(target) {
+  return Boolean(target && target.closest && target.closest(
+    ".markdown-mermaid-viewer, .markdown-mermaid-canvas, .markdown-mermaid-artboard, .markdown-table-wrap, .markdown-code-table-preview, .markdown-code-block pre"
+  ));
 }
 
 function beginSubagentSwipe(event) {
   if (!subagentSwipeAvailable()) return;
   if (event.touches && event.touches.length > 1) return;
   if (isInteractiveGestureTarget(event.target)) return;
+  if (isHorizontalScrollableGestureTarget(event.target)) return;
   const touch = primaryTouch(event);
   if (!touch) return;
   state.subagentSwipe = {
@@ -3830,6 +6947,7 @@ function cancelSubagentSwipe() {
 
 function handleSubagentWheelSwipe(event) {
   if (state.subagentPanelOpen || !subagentSwipeAvailable()) return;
+  if (isHorizontalScrollableGestureTarget(event.target)) return;
   const dx = Number(event.deltaX || 0);
   const dy = Number(event.deltaY || 0);
   if (dx >= SUBAGENT_WHEEL_SWIPE_MIN_PX && Math.abs(dx) > Math.abs(dy) * 1.2) openSubagentPanelFromGesture();
@@ -3881,7 +6999,6 @@ function openThreadActionSheet(threadId) {
   if (!thread) return;
   cancelThreadLongPress();
   clearTextSelection();
-  closeThreadActions();
   state.threadActionMenuId = id;
   const title = $("threadActionTitle");
   if (title) title.textContent = threadTitleForDisplay(thread) || "Session";
@@ -3895,10 +7012,11 @@ function closeThreadActionSheet() {
   const sheet = $("threadActionSheet");
   if (sheet) sheet.classList.add("hidden");
   state.threadActionMenuId = "";
+  publishPluginNavigationState();
 }
 
 function scheduleThreadLongPress(target, x, y) {
-  const row = threadSwipeTargetRow(target);
+  const row = threadActionTargetRow(target);
   if (!row) return;
   const threadId = row.dataset.threadRow || "";
   if (!threadId) return;
@@ -3920,7 +7038,7 @@ function moveThreadLongPress(x, y) {
 }
 
 function handleThreadListContextMenu(event) {
-  const row = threadSwipeTargetRow(event.target);
+  const row = threadActionTargetRow(event.target);
   if (!row) return;
   event.preventDefault();
   openThreadActionSheet(row.dataset.threadRow || "");
@@ -3969,6 +7087,361 @@ function closeRenameDialog(options = {}) {
   const dialog = $("renameDialog");
   if (dialog) dialog.classList.add("hidden");
   state.renameThreadId = "";
+  publishPluginNavigationState();
+}
+
+function createWorkspaceDialogOpen() {
+  const dialog = $("createWorkspaceDialog");
+  return Boolean(dialog && !dialog.classList.contains("hidden"));
+}
+
+function updatePanelOpen() {
+  const dialog = $("updateDialog");
+  return Boolean(dialog && !dialog.classList.contains("hidden"));
+}
+
+function workspaceCreateRootLabel() {
+  return state.workspaceCreateRoot || state.workspaceCreateRoots[0] || "";
+}
+
+function setCreateWorkspaceError(message) {
+  const errorNode = $("createWorkspaceError");
+  if (errorNode) {
+    errorNode.textContent = message || "";
+    errorNode.hidden = !message;
+  }
+}
+
+function setCreateWorkspaceBusy(busy) {
+  state.workspaceCreateBusy = Boolean(busy);
+  const input = $("createWorkspaceInput");
+  const submit = $("createWorkspaceSubmit");
+  const cancel = $("createWorkspaceCancel");
+  if (input) input.disabled = state.workspaceCreateBusy;
+  if (submit) submit.disabled = state.workspaceCreateBusy;
+  if (cancel) cancel.disabled = state.workspaceCreateBusy;
+}
+
+function openCreateWorkspaceDialog() {
+  if (!state.workspaceCreateEnabled) {
+    showError(new Error("Workspace creation is not enabled"));
+    return;
+  }
+  const dialog = $("createWorkspaceDialog");
+  const input = $("createWorkspaceInput");
+  const root = $("createWorkspaceRoot");
+  if (!dialog || !input) return;
+  input.value = "";
+  setCreateWorkspaceError("");
+  setCreateWorkspaceBusy(false);
+  if (root) root.textContent = workspaceCreateRootLabel() ? `Create under ${workspaceCreateRootLabel()}` : "Create a local workspace folder";
+  dialog.classList.remove("hidden");
+  setTimeout(() => input.focus(), 30);
+  publishPluginNavigationState({ force: true });
+}
+
+function closeCreateWorkspaceDialog(options = {}) {
+  if (state.workspaceCreateBusy && !options.force) return;
+  const dialog = $("createWorkspaceDialog");
+  if (dialog) dialog.classList.add("hidden");
+  setCreateWorkspaceBusy(false);
+  setCreateWorkspaceError("");
+  publishPluginNavigationState({ force: true });
+}
+
+async function selectCreatedWorkspace(workspace) {
+  if (!workspace || !workspace.cwd) throw new Error("Workspace create response did not include a path");
+  await loadWorkspaces();
+  if (!state.workspaces.some((ws) => normalizeFsPath(ws.cwd) === normalizeFsPath(workspace.cwd))) {
+    state.workspaces.push(workspace);
+  }
+  saveCurrentDraftNow();
+  state.selectedCwd = workspace.cwd;
+  clearCurrentThreadSelection({ saveDraft: false });
+  state.newThreadDraft = true;
+  state.sendButtonHint = "";
+  state.threads = [];
+  state.renderedThreadListSignature = "";
+  restoreDraftForCurrentTarget();
+  syncSidebarWorkspaceSelect();
+  updateWorkspacePath();
+  renderComposerSettings();
+  renderThreads();
+  renderCurrentThread();
+  updateComposerControls();
+  restoreConnectionState("Workspace created");
+  loadThreads({ silent: true }).catch(showError);
+}
+
+async function submitCreateWorkspace(event) {
+  if (event) event.preventDefault();
+  if (state.workspaceCreateBusy) return;
+  const input = $("createWorkspaceInput");
+  const name = String(input && input.value || "").trim();
+  if (!name) {
+    setCreateWorkspaceError("Workspace name is required");
+    if (input) input.focus();
+    return;
+  }
+  setCreateWorkspaceBusy(true);
+  setCreateWorkspaceError("");
+  try {
+    const result = await api("/api/workspaces", {
+      method: "POST",
+      timeoutMs: 30000,
+      body: JSON.stringify({ name }),
+    });
+    closeCreateWorkspaceDialog({ force: true });
+    await selectCreatedWorkspace(result && result.workspace);
+  } catch (err) {
+    setCreateWorkspaceError(err.message || String(err));
+    setCreateWorkspaceBusy(false);
+  }
+}
+
+function continuationDialogOpen() {
+  const dialog = $("continuationDialog");
+  return Boolean(dialog && !dialog.classList.contains("hidden"));
+}
+
+function openContinuationDialog(sourceThread) {
+  const thread = sourceThread || state.currentThread || {};
+  const threadId = String(thread.id || state.currentThreadId || "").trim();
+  const cwd = thread.cwd ? String(thread.cwd).trim() : String(state.selectedCwd || "").trim();
+  if (!cwd) {
+    showError(new Error("Thread has no workspace path"));
+    return false;
+  }
+  const dialog = $("continuationDialog");
+  if (!dialog) return false;
+  state.continuationDialogThreadId = threadId || "__current__";
+  const title = thread.name || thread.preview || thread.id || "current thread";
+  const titleNode = $("continuationTitle");
+  const summaryNode = $("continuationSummary");
+  if (titleNode) titleNode.textContent = `压缩续接“${title}”`;
+  if (summaryNode) {
+    const size = rolloutSizeText(thread);
+    summaryNode.textContent = [
+      "会创建一个同工作区的新线程。",
+      "成功后自动归档旧线程。",
+      size ? `当前 rollout 大小：${size}` : "",
+    ].filter(Boolean).join(" ");
+  }
+  dialog.classList.remove("hidden");
+  setTimeout(clearTextSelection, 0);
+  publishPluginNavigationState({ force: true });
+  return true;
+}
+
+function closeContinuationDialog() {
+  const dialog = $("continuationDialog");
+  if (dialog) dialog.classList.add("hidden");
+  state.continuationDialogThreadId = "";
+  publishPluginNavigationState({ force: true });
+}
+
+function pluginNavigationUiState() {
+  return {
+    filePreviewOpen: filePreviewOpen(),
+    mermaidPreviewOpen: mermaidPreviewOpen(),
+    createWorkspaceOpen: createWorkspaceDialogOpen(),
+    updatePanelOpen: updatePanelOpen(),
+    primaryPage: isHermesPluginPrimaryPage(),
+    sidebarOpen: isSidebarOpen(),
+    settingsOpen: Boolean($("themeSettingsPanel") && !$("themeSettingsPanel").classList.contains("hidden")),
+  };
+}
+
+function publishPluginNavigationState(options = {}) {
+  if (!isHermesEmbedMode()) return;
+  syncHermesPluginPageLevel();
+  const message = pluginEmbedApi.navigationMessage
+    ? pluginEmbedApi.navigationMessage(state, pluginNavigationUiState())
+    : null;
+  if (!message) return;
+  const signature = JSON.stringify(message);
+  if (!options.force && signature === state.pluginNavigationSignature) return;
+  state.pluginNavigationSignature = signature;
+  const targetOrigin = normalizePluginParentOrigin(state.pluginParentOrigin);
+  if (targetOrigin) state.pluginParentOrigin = targetOrigin;
+  pluginEmbedApi.postNavigation(window.parent, state, {
+    targetOrigin: targetOrigin || "*",
+    ui: pluginNavigationUiState(),
+  });
+}
+
+function postPluginBackResult(handled, reason) {
+  if (!isHermesEmbedMode() || !pluginEmbedApi.postBackResult) return null;
+  const targetOrigin = normalizePluginParentOrigin(state.pluginParentOrigin);
+  if (targetOrigin) state.pluginParentOrigin = targetOrigin;
+  return pluginEmbedApi.postBackResult(window.parent, state, {
+    targetOrigin: targetOrigin || "*",
+    ui: pluginNavigationUiState(),
+    handled,
+    reason,
+  });
+}
+
+function pluginEmbedBackSwipeCanHandle() {
+  if (!isHermesEmbedMode() || !pluginEmbedApi.navigationMessage) return false;
+  const message = pluginEmbedApi.navigationMessage(state, pluginNavigationUiState());
+  return Boolean(message && message.canGoBack);
+}
+
+function pluginEmbedBackSwipeInteractiveTarget(target) {
+  return Boolean(target?.closest?.(
+    "input, select, textarea, button, a, [role='button'], [contenteditable='true'], .composer, .dialog, .modal, .file-preview-dialog"
+  ));
+}
+
+function installHermesPluginBackSwipeGuard() {
+  if (!isHermesEmbedMode()) return;
+  const root = document.documentElement;
+  if (!root || root.dataset.pluginBackSwipeGuardBound) return;
+  root.dataset.pluginBackSwipeGuardBound = "1";
+  let swipe = null;
+  const clear = () => {
+    swipe = null;
+  };
+  const stopNativeBack = (event) => {
+    if (event && event.cancelable) event.preventDefault();
+    event?.stopPropagation?.();
+    event?.stopImmediatePropagation?.();
+  };
+  const startPluginBackSwipe = (event) => {
+    if (!isHermesEmbedMode() || event.touches?.length !== 1 || !pluginEmbedBackSwipeCanHandle()) {
+      clear();
+      return;
+    }
+    if (pluginEmbedBackSwipeInteractiveTarget(event.target)) {
+      clear();
+      return;
+    }
+    const point = event.touches[0];
+    if (!point || point.clientX > PLUGIN_EMBED_BACK_EDGE_SWIPE_PX) {
+      clear();
+      return;
+    }
+    swipe = {
+      startX: point.clientX,
+      startY: point.clientY,
+      lastX: point.clientX,
+      startedAt: performance.now(),
+      moved: false,
+    };
+    stopNativeBack(event);
+  };
+  const movePluginBackSwipe = (event) => {
+    if (!swipe || !isHermesEmbedMode() || event.touches?.length !== 1) return;
+    const point = event.touches[0];
+    const dx = point.clientX - swipe.startX;
+    const dy = point.clientY - swipe.startY;
+    const horizontal = Math.abs(dx);
+    const vertical = Math.abs(dy);
+    if (dx <= 0 || horizontal < 10 || horizontal < vertical * 1.1) {
+      stopNativeBack(event);
+      return;
+    }
+    swipe.moved = true;
+    swipe.lastX = point.clientX;
+    stopNativeBack(event);
+  };
+  const finishPluginBackSwipe = (event) => {
+    const current = swipe;
+    clear();
+    if (!current || !isHermesEmbedMode()) return;
+    stopNativeBack(event);
+    const point = event.changedTouches?.[0];
+    const dx = (point ? point.clientX : current.lastX) - current.startX;
+    const elapsed = Math.max(1, performance.now() - (current.startedAt || performance.now()));
+    const velocity = dx / elapsed;
+    if (!current.moved && dx < 12) return;
+    if (dx >= PLUGIN_EMBED_BACK_SWIPE_MIN_PX || velocity > 0.55) {
+      handlePluginBack({
+        preventDefault() {},
+        stopPropagation() {},
+      });
+    }
+  };
+  document.addEventListener("touchstart", startPluginBackSwipe, { passive: false, capture: true });
+  document.addEventListener("touchmove", movePluginBackSwipe, { passive: false, capture: true });
+  document.addEventListener("touchend", finishPluginBackSwipe, { passive: false, capture: true });
+  document.addEventListener("touchcancel", clear, { passive: true, capture: true });
+}
+
+function handlePluginBack(event) {
+  if (!isHermesEmbedMode()) return;
+  if (event && typeof event.preventDefault === "function") event.preventDefault();
+  if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+  let handled = false;
+  if (mermaidPreviewOpen()) {
+    closeMermaidPreview();
+    handled = true;
+  } else if (filePreviewOpen()) {
+    closeFilePreview();
+    handled = true;
+  } else if (state.renameThreadId) {
+    closeRenameDialog({ force: true });
+    handled = true;
+  } else if (createWorkspaceDialogOpen()) {
+    closeCreateWorkspaceDialog({ force: true });
+    handled = true;
+  } else if (updatePanelOpen()) {
+    closeUpdatePanel();
+    handled = true;
+  } else if (state.continuationDialogThreadId) {
+    closeContinuationDialog();
+    handled = true;
+  } else if (state.threadActionMenuId) {
+    closeThreadActionSheet();
+    handled = true;
+  } else if (state.subagentPanelOpen) {
+    state.subagentPanelOpen = false;
+    cancelSubagentSwipe();
+    updateSubagentPanelUi();
+    renderCurrentThread();
+    handled = true;
+  } else if (state.currentThreadId || state.newThreadDraft || state.selectedCwd) {
+    handled = showHermesPluginPrimaryPage();
+  } else if (isSidebarOpen()) {
+    closeSidebarMenu();
+    handled = true;
+  }
+  publishPluginNavigationState({ force: true });
+  if (handled) postPluginBackResult(true, "handled_in_iframe");
+  return handled;
+}
+
+function installPluginWindowingGuards() {
+  if (!isHermesEmbedMode()) return;
+  const originalOpen = window.open;
+  window.open = function guardedPluginOpen(url, target, features) {
+    const value = String(url || "");
+    if (pluginEmbedApi.isInternalUrl && pluginEmbedApi.isInternalUrl(value, window.location.origin)) {
+      window.location.assign(value);
+      return window;
+    }
+    postClientEvent("plugin_window_blocked", {
+      url: value.slice(0, 240),
+      target: String(target || "").slice(0, 80),
+      features: String(features || "").slice(0, 160),
+    });
+    return null;
+  };
+  window.open.originalCodexMobileOpen = originalOpen;
+  document.addEventListener("click", (event) => {
+    const link = event.target && event.target.closest ? event.target.closest("a[href]") : null;
+    if (!link) return;
+    const href = link.getAttribute("href") || "";
+    const target = String(link.getAttribute("target") || "").toLowerCase();
+    const internal = pluginEmbedApi.isInternalUrl ? pluginEmbedApi.isInternalUrl(href, window.location.origin) : false;
+    if (target === "_blank" || !internal) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (internal) window.location.assign(new URL(href, window.location.origin).toString());
+      else postClientEvent("plugin_external_link_blocked", { href: href.slice(0, 240) });
+    }
+  }, true);
 }
 
 async function submitRename(event) {
@@ -4022,6 +7495,11 @@ function handleThreadAction(event) {
     const thread = threadById(threadId);
     closeThreadActionSheet();
     if (thread) startNewThreadFromThread(thread, event).catch(showError);
+    return;
+  }
+  if (action === "archive") {
+    closeThreadActionSheet();
+    archiveThread(threadId, target).catch(showError);
   }
 }
 
@@ -4051,28 +7529,33 @@ function renderThreads(result = null) {
     const iconKind = statusIconInfo(thread.status, thread.id)?.kind || "";
     const active = thread.id === state.currentThreadId ? " active" : "";
     const emphasis = iconKind ? ` has-status-${iconKind}` : "";
+    const goal = threadGoalForThread(thread);
+    const goalBadge = renderThreadGoalBadge(goal);
+    const pendingIncomingTaskCards = Math.max(0, Number(thread && thread.pendingIncomingTaskCardCount) || 0);
+    const taskCardBadge = pendingIncomingTaskCards
+      ? `<div class="thread-card-task-badge" title="Pending incoming task cards">${escapeHtml(`Task ${pendingIncomingTaskCards}`)}</div>`
+      : "";
     const sizeBadge = sizeText
       ? `<div class="thread-card-size${sizeWarn ? " warn" : ""}" title="Rollout file size">${escapeHtml(sizeText)}</div>`
       : "";
-    const actionOpen = state.openThreadActionId === thread.id;
-    const action = `<div class="thread-row-actions" aria-hidden="${actionOpen ? "false" : "true"}">
-      <button class="thread-new-button" type="button" data-thread-archive="${escapeHtml(thread.id)}">归档</button>
-    </div>`;
-    return `<div class="thread-card-wrap${sizeWarn ? " rollout-warn" : ""}${actionOpen ? " swipe-open" : ""}" data-thread-row="${escapeHtml(thread.id)}">
+    return `<div class="thread-card-wrap${sizeWarn ? " rollout-warn" : ""}" data-thread-row="${escapeHtml(thread.id)}">
       <button class="thread-card${active}${emphasis}${sizeWarn ? " rollout-warn" : ""}" type="button" data-thread="${escapeHtml(thread.id)}">
         <div class="thread-card-title-row">
           <div class="thread-card-title">${escapeHtml(title)}</div>
-          ${statusIcon}
+          <div class="thread-card-title-actions">${statusIcon}</div>
         </div>
         <div class="thread-card-meta-row">
           <div class="thread-card-meta">
             <span class="thread-card-path${isWorkspaceLess ? " thread-card-path-chat" : ""}">${escapeHtml(pathText)}</span>
             ${timeText ? `<span class="thread-card-time" title="${escapeHtml(updatedTitle)}">${escapeHtml(timeText)}</span>` : ""}
           </div>
-          ${sizeBadge}
+          <div class="thread-card-meta-badges">
+            ${goalBadge}
+            ${taskCardBadge}
+            ${sizeBadge}
+          </div>
         </div>
       </button>
-      ${action}
     </div>`;
   }).join("");
   const signature = JSON.stringify({
@@ -4086,10 +7569,11 @@ function renderThreads(result = null) {
       thread.updatedAt,
       statusText(thread.status),
       statusIconInfo(thread.status, thread.id)?.kind || "",
+      threadGoalSignature(thread),
       state.unreadThreadIds.has(thread.id) ? 1 : 0,
+      Number(thread.pendingIncomingTaskCardCount || 0),
       rolloutSizeBytes(thread),
       isRolloutOverThreshold(thread),
-      state.openThreadActionId === thread.id,
     ]),
   });
   if (state.renderedThreadListSignature === signature) return;
@@ -4098,16 +7582,18 @@ function renderThreads(result = null) {
   list.querySelectorAll("[data-thread]").forEach((button) => {
     button.addEventListener("click", handleThreadCardClick);
   });
-  list.querySelectorAll("[data-thread-archive]").forEach((button) => {
-    button.addEventListener("click", archiveThreadFromList);
-  });
-  applyThreadActionState();
 }
 
 async function restoreThreadSelection() {
   if (state.currentThread) return;
+  if (isHermesEmbedMode()) {
+    state.startupThreadOpenPending = false;
+    showHermesPluginPrimaryPage();
+    return;
+  }
   const savedThreadId = localStorage.getItem(STORAGE_THREAD_ID) || "";
   if (!state.threads.length && !savedThreadId) {
+    state.startupThreadOpenPending = false;
     restoreNewThreadDraftSelection();
     return;
   }
@@ -4115,12 +7601,14 @@ async function restoreThreadSelection() {
   const active = state.threads.find((thread) => isRunningStatus(thread.status));
   const target = saved || (savedThreadId ? { id: savedThreadId } : active);
   if (!target) {
+    state.startupThreadOpenPending = false;
     restoreNewThreadDraftSelection();
     return;
   }
   try {
     await loadThread(target.id, { source: "restore" });
   } catch (err) {
+    state.startupThreadOpenPending = false;
     if (target.id === savedThreadId) localStorage.removeItem(STORAGE_THREAD_ID);
     showError(err);
     renderCurrentThread();
@@ -4243,12 +7731,11 @@ function patchHtml(target, html) {
 function updateConversationHtml(html, signature, options = {}) {
   const conversation = $("conversation");
   if (state.renderedConversationSignature === signature) {
-    scheduleScrollToBottomButtonUpdate();
+    scheduleFailedAppImageScan(conversation, [0, 180]);
+    if (options.stickToBottom) scheduleConversationToBottom();
+    else scheduleScrollToBottomButtonUpdate();
     return false;
   }
-  const preserveScroll = options.preserveScroll && !options.stickToBottom;
-  const previousScrollHeight = preserveScroll ? conversation.scrollHeight : 0;
-  const previousScrollTop = preserveScroll ? conversation.scrollTop : 0;
   try {
     if (conversation.childNodes.length) patchHtml(conversation, html);
     else conversation.innerHTML = html;
@@ -4256,12 +7743,11 @@ function updateConversationHtml(html, signature, options = {}) {
     console.warn("Conversation patch failed; falling back to full render.", err);
     conversation.innerHTML = html;
   }
+  hydrateGitHubLinkCards(conversation);
+  hydrateMermaidDiagrams(conversation);
+  scheduleFailedAppImageScan(conversation);
   state.renderedConversationSignature = signature;
-  if (options.stickToBottom) scrollConversationToBottom();
-  else if (preserveScroll) {
-    conversation.scrollTop = Math.max(0, previousScrollTop + (conversation.scrollHeight - previousScrollHeight));
-    scheduleScrollToBottomButtonUpdate();
-  }
+  if (options.stickToBottom) scheduleConversationToBottom();
   else scheduleScrollToBottomButtonUpdate();
   return true;
 }
@@ -4337,13 +7823,30 @@ function renderHome() {
       isRolloutOverThreshold(thread),
     ]),
   });
-  if (!updateConversationHtml(html, signature)) return;
+  if (!updateConversationHtml(html, signature)) {
+    publishPluginNavigationState();
+    return;
+  }
   $("conversation").querySelectorAll("[data-home-workspace]").forEach((button) => {
     button.addEventListener("click", () => selectWorkspaceShortcut(button.dataset.homeWorkspace).catch(showError));
   });
   $("conversation").querySelectorAll("[data-home-thread]").forEach((button) => {
     button.addEventListener("click", () => loadThread(button.dataset.homeThread, { source: "home" }).catch(showError));
   });
+  publishPluginNavigationState();
+}
+
+function renderStartupThreadOpening() {
+  clearInterval(state.tickTimer);
+  state.tickTimer = null;
+  state.subagentPanelOpen = false;
+  updateSubagentPanelUi();
+  updateTurnTimer();
+  $("threadTitle").textContent = "Opening thread";
+  $("threadMeta").textContent = "Restoring your current conversation";
+  $("conversation").innerHTML = `<div class="empty-state entry-animate">Opening thread...</div>`;
+  state.renderedConversationSignature = "startup-thread-open-pending";
+  publishPluginNavigationState();
 }
 
 function renderThreadLoadError(err) {
@@ -4375,6 +7878,13 @@ function renderRolloutWarning(thread, previousKeys = new Set()) {
   </div>`;
 }
 
+function renderThreadTaskToolbar(thread) {
+  if (!thread || !thread.id) return "";
+  return `<div class="rollout-warning-actions thread-task-toolbar">
+    <button class="approval-button allow" type="button" data-create-thread-task-card>Send task card</button>
+  </div>`;
+}
+
 function threadReadWarningMessage(thread) {
   const rawWarning = String(thread && thread.mobileReadWarning ? thread.mobileReadWarning : "");
   const mode = String(thread && thread.mobileReadMode ? thread.mobileReadMode : "");
@@ -4388,33 +7898,32 @@ function threadReadWarningMessage(thread) {
   if (mode === "summary-timeout-fallback") {
     return "线程详情读取超时，先显示本地摘要；稍后刷新会继续补全。";
   }
-  if (mode === "summary-large-rollout-fallback") {
-    return "这个会话上下文太大，手机端先显示本地摘要；建议压缩续接后再继续使用。";
-  }
   return "线程详情暂时没有完整读到，先显示本地摘要；稍后刷新会继续补全。";
 }
 
-function renderOlderHistoryControl(thread, omitted, previousKeys = new Set()) {
-  const canLoad = olderHistoryCanLoad(thread);
-  const loading = Boolean(thread && thread.mobileHistoryLoading);
-  const error = String(thread && thread.mobileHistoryError || "");
-  if (!canLoad && !loading && !error) return "";
-  const hiddenLoaded = hiddenLoadedTurnCount(thread);
-  const key = `history-more|${state.currentThreadId}|${omitted}|${hiddenLoaded}|${loading ? 1 : 0}|${error}`;
-  const text = error
-    ? `加载更早对话失败：${error}`
-    : omitted > 0
-      ? `还有 ${omitted.toLocaleString()} 轮较早对话未显示`
-      : "还有更早对话未显示";
-  const label = loading
-    ? "加载中…"
-    : hiddenLoaded > 0
-      ? "显示更早对话"
-      : "加载更早对话";
-  const disabled = loading ? " disabled" : "";
-  return `<div class="history-note history-load-more${entryAnimationClass(key, previousKeys)}" data-render-key="${escapeHtml(key)}">
-    <span class="history-load-more-text">${escapeHtml(text)}</span>
-    <button class="history-load-more-button" type="button" data-load-older-turns${disabled}>${escapeHtml(label)}</button>
+function renderThreadHistoryNote(thread, omitted, previousKeys = new Set()) {
+  const olderCursor = thread && thread.mobileOlderTurnsCursor;
+  const hasOlder = Boolean(olderCursor);
+  const busy = Boolean(state.threadHistoryBusy);
+  const error = String(state.threadHistoryError || "");
+  if (!omitted && !hasOlder && !busy && !error) return "";
+  const loaded = Array.isArray(thread && thread.turns) ? thread.turns.length : 0;
+  const key = `history|${state.currentThreadId || thread.id || ""}|${omitted}|${threadTurnsCursorSignature(olderCursor)}|${busy}|${error}`;
+  const parts = [];
+  if (omitted > 0) {
+    parts.push(`Older history hidden on mobile: ${omitted.toLocaleString()} turn(s).`);
+  } else if (hasOlder) {
+    parts.push(`Showing ${loaded.toLocaleString()} recent turn(s). Older history is available.`);
+  } else if (thread && thread.mobileHistoryExpanded) {
+    parts.push(`Showing ${loaded.toLocaleString()} loaded turn(s).`);
+  }
+  if (error) parts.push(error);
+  const button = hasOlder
+    ? `<button class="history-load-button" type="button" data-load-older-turns ${busy ? "disabled" : ""}>${busy ? "Loading..." : "Load older"}</button>`
+    : "";
+  return `<div class="history-note history-loader${entryAnimationClass(key, previousKeys)}" data-render-key="${escapeHtml(key)}">
+    <span>${escapeHtml(parts.join(" "))}</span>
+    ${button}
   </div>`;
 }
 
@@ -4426,16 +7935,25 @@ function renderCurrentThread(options = {}) {
   }
   const thread = state.currentThread;
   if (!thread) {
+    if (state.startupThreadOpenPending) {
+      renderStartupThreadOpening();
+      return;
+    }
     renderHome();
     return;
   }
   updateSubagentPanelUi();
-  const shouldFollowBottom = shouldFollowSubmittedMessageToBottom() || shouldFollowViewportChangeToBottom();
-  const shouldStickToBottom = shouldFollowBottom
-    || (!shouldHoldAutoScrollForCurrentTurn()
-      && (options.stickToBottom === true || isConversationNearBottom()));
+  const nearBottom = isConversationNearBottom();
+  const userReadingCurrentTurn = isUserReadingCurrentTurn({ nearBottom });
+  const explicitNoStickToBottom = options.stickToBottom === false || Boolean(options.scrollToTurnReceiptStart);
+  const shouldFollowBottom = !explicitNoStickToBottom
+    && (shouldFollowSubmittedMessageToBottom() || shouldFollowViewportChangeToBottom());
+  const shouldStickToBottom = !explicitNoStickToBottom
+    && (shouldFollowBottom
+      || (!userReadingCurrentTurn
+        && !shouldHoldAutoScrollForCurrentTurn()
+        && (options.stickToBottom === true || nearBottom)));
   const previousKeys = existingConversationRenderKeys();
-  cleanupLeavingItems();
   const titleEl = $("threadTitle");
   const metaEl = $("threadMeta");
   if (titleEl) titleEl.textContent = thread.name || thread.preview || thread.id;
@@ -4447,6 +7965,7 @@ function renderCurrentThread(options = {}) {
       { stickToBottom: shouldStickToBottom },
     );
     updateTickTimer();
+    publishPluginNavigationState();
     return;
   }
   if (thread.mobileLoadError) {
@@ -4461,25 +7980,25 @@ function renderCurrentThread(options = {}) {
     const retry = $("retryCurrentThread");
     if (retry) retry.onclick = () => loadThread(thread.id || state.currentThreadId, { source: "retry" }).catch(showError);
     updateTickTimer();
+    publishPluginNavigationState();
     return;
   }
-  const turns = visibleTurnsForThread(thread);
+  const turns = (thread.turns || []).slice(-maxVisibleTurnsForThread(thread));
   const omitted = Number(thread.mobileOmittedTurnCount || 0) + Math.max(0, (thread.turns || []).length - turns.length);
-  const omittedKey = `history|${state.currentThreadId}|${omitted}`;
-  const omittedBanner = omitted > 0
-    && !olderHistoryCanLoad(thread)
-    ? `<div class="history-note${entryAnimationClass(omittedKey, previousKeys)}" data-render-key="${escapeHtml(omittedKey)}">Older history hidden on mobile: ${omitted.toLocaleString()} turn(s)</div>`
-    : "";
-  const olderHistoryControl = renderOlderHistoryControl(thread, omitted, previousKeys);
+  const omittedBanner = renderThreadHistoryNote(thread, omitted, previousKeys);
   const readWarningKey = `read-warning|${state.currentThreadId}|${thread.mobileReadMode || ""}|${thread.mobileReadWarning || ""}`;
   const readWarningMessage = threadReadWarningMessage(thread);
   const readWarning = readWarningMessage
     ? `<div class="history-note${entryAnimationClass(readWarningKey, previousKeys)}" data-render-key="${escapeHtml(readWarningKey)}">${escapeHtml(readWarningMessage)}</div>`
     : "";
+  const goalCard = renderThreadGoal(thread, previousKeys);
   const rolloutWarning = renderRolloutWarning(thread, previousKeys);
+  const taskToolbar = renderThreadTaskToolbar(thread);
+  const pluginRefreshNotice = renderPluginRefreshPendingNotice(previousKeys);
   const visibleTurnIds = new Set(turns.map((turn) => turn && turn.id).filter(Boolean).map(String));
   resetCopyTextStore();
   const turnsHtml = turns.map((turn) => renderTurn(turn, previousKeys)).join("");
+  const taskCardsHtml = renderThreadTaskCards(thread, previousKeys);
   const approvalsHtml = renderPendingApprovals(thread, previousKeys, (request) => {
     const turnId = approvalTurnId(request);
     if (turnId && visibleTurnIds.has(turnId)) return false;
@@ -4488,13 +8007,13 @@ function renderCurrentThread(options = {}) {
   const emptyMessage = readWarningMessage
     ? "暂时没有可显示的完整消息。共享模式恢复后刷新这个页面即可继续读取。"
     : "No visible turns.";
-  const html = rolloutWarning + olderHistoryControl + omittedBanner + readWarning + (turnsHtml || approvalsHtml ? `${turnsHtml}${approvalsHtml}` : `<div class="empty-state entry-animate">${escapeHtml(emptyMessage)}</div>`);
-  updateConversationHtml(html, conversationRenderSignature(thread), {
-    stickToBottom: shouldStickToBottom,
-    preserveScroll: options.preserveScroll === true,
-  });
+  const html = goalCard + rolloutWarning + taskToolbar + omittedBanner + readWarning + (turnsHtml || approvalsHtml || taskCardsHtml ? `${turnsHtml}${approvalsHtml}${taskCardsHtml}${pluginRefreshNotice}` : `${pluginRefreshNotice || ""}<div class="empty-state entry-animate">${escapeHtml(emptyMessage)}</div>`);
+  updateConversationHtml(html, conversationRenderSignature(thread), { stickToBottom: shouldStickToBottom });
   bindCurrentThreadActions();
+  if (options.scrollToTurnReceiptStart) scrollConversationToTurnReceiptStart(options.scrollToTurnReceiptStart);
+  applyPendingPluginRouteHintFocus();
   updateTickTimer();
+  publishPluginNavigationState();
 }
 
 function renderNewThreadDraft() {
@@ -4515,8 +8034,10 @@ function renderNewThreadDraft() {
   const selectedModel = newThreadSelectedModel();
   const selectedEffort = newThreadSelectedEffort();
   const selectedPermission = newThreadSelectedPermissionMode();
+  const pluginRefreshNotice = renderPluginRefreshPendingNotice();
   const html = `<div class="new-thread-page">
     <div class="new-thread-panel">
+      ${pluginRefreshNotice}
       <div class="new-thread-kicker">New chat</div>
       <h1>新建对话</h1>
       <div class="new-thread-workspace">
@@ -4596,10 +8117,10 @@ function renderNewThreadDraft() {
   renderComposerSettings();
   updateComposerControls();
   updateTurnTimer();
+  publishPluginNavigationState();
 }
 
 function enterNewThreadDraft() {
-  closeThreadActions();
   saveCurrentDraftNow();
   clearCurrentThreadSelection({ saveDraft: false });
   state.newThreadDraft = true;
@@ -4617,12 +8138,530 @@ function enterNewThreadDraft() {
 }
 
 function bindCurrentThreadActions() {
-  const button = $("conversation").querySelector("[data-new-thread-from-current]");
-  if (button) button.addEventListener("click", startNewThreadFromCurrent);
+  $("conversation").querySelectorAll("[data-new-thread-from-current]").forEach((button) => {
+    button.addEventListener("click", startNewThreadFromCurrent);
+  });
+  const taskButton = $("conversation").querySelector("[data-create-thread-task-card]");
+  if (taskButton) taskButton.addEventListener("click", createThreadTaskCardFromCurrent);
   const dismiss = $("conversation").querySelector("[data-dismiss-rollout-warning]");
   if (dismiss) dismiss.addEventListener("click", () => dismissRolloutWarning(state.currentThread));
-  const older = $("conversation").querySelector("[data-load-older-turns]");
-  if (older) older.addEventListener("click", () => loadOlderTurns().catch(showError));
+  const olderTurns = $("conversation").querySelector("[data-load-older-turns]");
+  if (olderTurns) olderTurns.addEventListener("click", () => loadOlderThreadTurns({ preserveScroll: true, source: "button" }).catch(showError));
+}
+
+function findThreadTaskCard(cardId) {
+  const cards = threadTaskCardsForThread(state.currentThread || {});
+  return cards.find((card) => card.id === String(cardId || "")) || null;
+}
+
+function summarizeTaskCardText(value) {
+  return truncateSingleLine(String(value || "").replace(/\s+/g, " ").trim(), 280);
+}
+
+function truncateThreadTaskCardBody(value, maxChars = THREAD_TASK_CARD_BODY_MAX_CHARS) {
+  const text = String(value || "").trim();
+  const limit = Math.max(0, Number(maxChars) || 0);
+  if (!limit || text.length <= limit) return text;
+  const marker = `\n\n[Task card body truncated: ${text.length} chars total]\n\n`;
+  const available = Math.max(0, limit - marker.length);
+  if (available <= 0) return text.slice(0, limit);
+  const head = Math.ceil(available * 0.6);
+  const tail = Math.max(0, available - head);
+  return `${text.slice(0, head).trimEnd()}${marker}${text.slice(-tail).trimStart()}`.slice(0, limit);
+}
+
+function isThreadTaskCardCommandText(value) {
+  const text = String(value || "").trim();
+  return text.startsWith(THREAD_TASK_CARD_COMMAND_PREFIX)
+    && threadTaskCardCommandText(text).length > 0;
+}
+
+function isThreadGoalCommandText(value) {
+  return String(value || "").trim().toLowerCase() === THREAD_GOAL_COMMAND_PREFIX;
+}
+
+function threadTaskCardCommandText(value) {
+  const text = String(value || "").trim();
+  if (text.startsWith(THREAD_TASK_CARD_LEGACY_COMMAND_PREFIX)) {
+    return text.slice(THREAD_TASK_CARD_LEGACY_COMMAND_PREFIX.length).trim();
+  }
+  return text.startsWith(THREAD_TASK_CARD_COMMAND_PREFIX)
+    ? text.slice(THREAD_TASK_CARD_COMMAND_PREFIX.length).trim()
+    : "";
+}
+
+function threadTaskCardVisibleTargets() {
+  return (state.threads || [])
+    .filter((thread) => thread && thread.id && thread.id !== state.currentThreadId)
+    .slice(0, 40)
+    .map((thread) => ({
+      threadId: String(thread.id || ""),
+      title: threadTitleForDisplay(thread) || String(thread.id || ""),
+      cwd: String(thread.cwd || ""),
+    }));
+}
+
+function buildThreadTaskCardDraftRequestText(commandText) {
+  const original = String(commandText || "").trim();
+  const compactCommand = threadTaskCardCommandText(original);
+  if (!compactCommand) throw new Error("Task-card command is empty");
+  const legacyAutonomousCommand = original.startsWith(THREAD_TASK_CARD_LEGACY_COMMAND_PREFIX);
+  const sourceThread = state.currentThread || {};
+  const envelope = {
+    version: 1,
+    sourceThreadId: String(state.currentThreadId || ""),
+    sourceThreadTitle: threadTitleForDisplay(sourceThread) || String(state.currentThreadId || ""),
+    availableTargets: threadTaskCardVisibleTargets(),
+  };
+  return [
+    original,
+    "",
+    `<${THREAD_TASK_CARD_REQUEST_TAG}>`,
+    JSON.stringify(envelope, null, 2),
+    `</${THREAD_TASK_CARD_REQUEST_TAG}>`,
+    "",
+    "Interpret the # command above as a cross-thread pending task card request.",
+    "Return only one XML block in exactly this format:",
+    `<${THREAD_TASK_CARD_DRAFT_TAG}>`,
+    "{\"targetThreadIds\":[\"one or more exact threadId values from availableTargets\"],\"workflowMode\":\"manual|autonomous\",\"workflowId\":\"optional existing workflow id\",\"title\":\"short title\",\"summary\":\"one-line summary\",\"body\":\"full markdown body\",\"error\":\"\"}",
+    `</${THREAD_TASK_CARD_DRAFT_TAG}>`,
+    "Rules:",
+    "- Choose one or more targetThreadIds only from availableTargets.threadId.",
+    "- Do not invent a thread id; when the request names multiple clear targets, include all of them.",
+    "- Default workflowMode to manual for plain # single-card commands.",
+    "- Use autonomous only when the command uses #自由协作 or explicitly asks for autonomous/free collaboration/auto-return workflow.",
+    legacyAutonomousCommand
+      ? "- This command used #自由协作, so default workflowMode to autonomous unless it explicitly asks for manual."
+      : "- This command used plain #, so default workflowMode to manual unless it explicitly asks for autonomous/free collaboration.",
+    "- Autonomous workflow means the target approves the first card once; after the target turn completes, Mobile Web sends the return card back automatically without another approval.",
+    "- For a new autonomous workflow, leave workflowId empty. Reuse workflowId only when the command or visible context provides an existing id.",
+    "- If the command is unclear or no target fits, set targetThreadIds to an empty array and explain the problem in error.",
+    "- Keep title under 120 chars and summary under 280 chars.",
+    "- Keep body under 7600 chars and put the actual requested work there.",
+    "- Do not add any explanation outside the XML block.",
+  ].join("\n");
+}
+
+function threadTaskCardRequestMarkerMatch(value) {
+  const text = String(value || "");
+  const pattern = new RegExp(`\\n\\s*<${THREAD_TASK_CARD_REQUEST_TAG}>[\\s\\S]*?<\\/${THREAD_TASK_CARD_REQUEST_TAG}>[\\s\\S]*$`, "i");
+  return pattern.exec(text);
+}
+
+function uniqueThreadTaskCardTargetIds(values, fallbackValue = "") {
+  const raw = Array.isArray(values) && values.length ? values : [fallbackValue];
+  const seen = new Set();
+  const ids = [];
+  for (const value of raw) {
+    const id = String(value || "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+    if (ids.length >= 12) break;
+  }
+  return ids;
+}
+
+function normalizeThreadTaskCardWorkflowMode(value) {
+  const mode = String(value || "manual").trim().toLowerCase();
+  if (mode === "autonomous" || mode === "auto" || mode === "automatic") return "autonomous";
+  return "manual";
+}
+
+function visibleThreadTaskCardCommandText(value) {
+  const text = String(value || "");
+  const match = threadTaskCardRequestMarkerMatch(text);
+  return match ? text.slice(0, match.index).trimEnd() : text;
+}
+
+function parseThreadTaskCardDraftText(value) {
+  const text = String(value || "");
+  const match = new RegExp(`<${THREAD_TASK_CARD_DRAFT_TAG}>\\s*([\\s\\S]*?)\\s*<\\/${THREAD_TASK_CARD_DRAFT_TAG}>`, "i").exec(text);
+  if (!match) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(match[1]);
+  } catch (_) {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const targetThreadIds = uniqueThreadTaskCardTargetIds(parsed.targetThreadIds, parsed.targetThreadId);
+  return {
+    rawText: text,
+    targetThreadId: targetThreadIds[0] || "",
+    targetThreadIds,
+    workflowMode: normalizeThreadTaskCardWorkflowMode(parsed.workflowMode),
+    workflowId: truncateSingleLine(String(parsed.workflowId || "").trim(), 220),
+    title: truncateSingleLine(String(parsed.title || "").trim(), 120),
+    summary: truncateSingleLine(String(parsed.summary || "").trim(), 280),
+    body: String(parsed.body || "").trim(),
+    error: truncateSingleLine(String(parsed.error || "").trim(), 280),
+  };
+}
+
+function hasThreadTaskCardDraftTag(value) {
+  return String(value || "").includes(`<${THREAD_TASK_CARD_DRAFT_TAG}>`);
+}
+
+function turnHasThreadTaskCardRequest(turn) {
+  const items = Array.isArray(turn && turn.items) ? turn.items : [];
+  return items.some((item) => {
+    if (!item || item.type !== "userMessage") return false;
+    const parts = Array.isArray(item.content) ? item.content : [];
+    return parts.some((part) => isInputTextPart(part) && Boolean(threadTaskCardRequestMarkerMatch(inputTextValue(part))));
+  });
+}
+
+function turnHasThreadTaskCardDraftResponse(turn) {
+  const items = Array.isArray(turn && turn.items) ? turn.items : [];
+  return items.some((item) => item && (item.type === "agentMessage" || item.type === "plan") && hasThreadTaskCardDraftTag(item.text || ""));
+}
+
+function renderTurnThreadTaskCardDraft(turn, previousKeys = new Set()) {
+  const items = Array.isArray(turn && turn.items) ? turn.items : [];
+  for (const item of items) {
+    if (!item || (item.type !== "agentMessage" && item.type !== "plan")) continue;
+    const text = String(item.text || "");
+    const draft = parseThreadTaskCardDraftText(text);
+    if (draft) {
+      const draftKey = threadTaskCardDraftKeyForDraft(turn, draft, item);
+      let draftState = threadTaskCardDraftState(draftKey);
+      if (draftState.status === "pending") {
+        const existing = matchingThreadTaskCardsForDraft(draft, turn);
+        if (existing.length) {
+          setThreadTaskCardDraftState(draftKey, {
+            status: "created",
+            error: "",
+            cardId: String(existing[0] && existing[0].id || ""),
+            cardIds: existing.map((card) => String(card && card.id || "")).filter(Boolean),
+          }, { render: false });
+          draftState = threadTaskCardDraftState(draftKey);
+        }
+      }
+      if (canRecoverFailedThreadTaskCardDraft(draft, draftState)) {
+        setThreadTaskCardDraftState(draftKey, { status: "pending", error: "" }, { render: false });
+        queueThreadTaskCardDraftCreation(draftKey);
+        draftState = Object.assign({}, draftState, { status: "creating" });
+      }
+      if (draftState.status === "created" || draftState.status === "dismissed") return "";
+      if (draftState.status === "creating" && isThreadTaskCardDraftCreationStale(draftKey, draftState)) {
+        const attempts = Math.max(1, Number(draftState.attempts || 1));
+        if (attempts < THREAD_TASK_CARD_DRAFT_CREATE_MAX_ATTEMPTS) {
+          setThreadTaskCardDraftState(draftKey, { status: "pending", error: "", attempts }, { render: false });
+          queueThreadTaskCardDraftCreation(draftKey);
+          draftState = Object.assign({}, draftState, { status: "creating", attempts: attempts + 1 });
+        } else {
+          setThreadTaskCardDraftState(draftKey, {
+            status: "failed",
+            error: "Task card creation timed out before the server stored a card",
+          }, { render: false });
+          draftState = threadTaskCardDraftState(draftKey);
+        }
+      }
+      if (draftState.status === "pending") {
+        queueThreadTaskCardDraftCreation(draftKey);
+        draftState = Object.assign({}, draftState, { status: "creating" });
+      }
+      if (draftState.status === "creating") return "";
+      return renderThreadTaskCardDraft(draft, item, turn, previousKeys, draftKey, draftState);
+    }
+    if (hasThreadTaskCardDraftTag(text)) {
+      return renderPendingThreadTaskCardDraft("Generating cross-thread task card draft...", "Generating");
+    }
+  }
+  return "";
+}
+
+function renderPendingThreadTaskCardDraft(message, status = "Generating") {
+  const detail = escapeHtml(String(message || "Generating cross-thread task card draft..."));
+  return `<section class="approval-card thread-task-card-draft pending synthetic">
+    <div class="approval-head">
+      <div>
+        <div class="approval-title">Cross-thread task card draft</div>
+        <div class="approval-method">Pending</div>
+      </div>
+      <span class="approval-status">${escapeHtml(String(status || "Generating"))}</span>
+    </div>
+    <div class="approval-summary-line">${detail}</div>
+  </section>`;
+}
+
+function threadTaskCardDraftKey(turnId, itemId) {
+  return `task-card-draft|${String(turnId || "")}|${String(itemId || "")}`;
+}
+
+function isThreadTaskCardDraftCreationStale(draftKey, draftState) {
+  if (!draftKey || !draftState || draftState.status !== "creating") return false;
+  const updatedAtMs = Number(draftState.updatedAtMs || 0);
+  if (!updatedAtMs) return false;
+  if (Date.now() - updatedAtMs < THREAD_TASK_CARD_DRAFT_CREATE_STALE_MS) return false;
+  state.scheduledThreadTaskCardDraftCreations.delete(String(draftKey));
+  state.activeThreadTaskCardDraftCreations.delete(String(draftKey));
+  return true;
+}
+
+function threadTaskCardDraftPayloadKey(draft) {
+  const targetThreadIds = threadTaskCardDraftTargetIds(draft).sort();
+  return stableTextHash(JSON.stringify({
+    targetThreadIds,
+    workflowMode: normalizeThreadTaskCardWorkflowMode(draft && draft.workflowMode),
+    workflowId: String(draft && draft.workflowId || "").trim(),
+    title: String(draft && draft.title || "").trim(),
+    summary: String(draft && draft.summary || "").trim(),
+    body: String(draft && draft.body || "").trim(),
+  }));
+}
+
+function threadTaskCardDraftKeyForDraft(turn, draft, item = null) {
+  const turnId = String(turn && turn.id || "");
+  const payloadKey = threadTaskCardDraftPayloadKey(draft);
+  if (turnId && payloadKey) return threadTaskCardDraftKey(turnId, `draft-${payloadKey}`);
+  return threadTaskCardDraftKey(turnId, item && item.id || "");
+}
+
+function findThreadById(threadId) {
+  const id = String(threadId || "").trim();
+  return (state.threads || []).find((thread) => String(thread && thread.id || "") === id) || null;
+}
+
+function threadTaskCardDraftTargetIds(draft) {
+  return uniqueThreadTaskCardTargetIds(draft && draft.targetThreadIds, draft && draft.targetThreadId);
+}
+
+function commonPrefixLength(a, b) {
+  const left = String(a || "");
+  const right = String(b || "");
+  const max = Math.min(left.length, right.length);
+  let index = 0;
+  while (index < max && left[index] === right[index]) index += 1;
+  return index;
+}
+
+function recoverVisibleThreadForDraftTargetId(threadId) {
+  const id = String(threadId || "").trim();
+  if (!id || id.length < 12) return null;
+  if (findThreadById(id)) return null;
+  const candidates = (state.threads || [])
+    .filter((thread) => thread && thread.id && thread.id !== state.currentThreadId)
+    .map((thread) => ({
+      thread,
+      prefix: commonPrefixLength(id, thread.id),
+    }))
+    .filter((entry) => entry.prefix >= 14)
+    .sort((a, b) => b.prefix - a.prefix);
+  if (!candidates.length) return null;
+  const bestPrefix = candidates[0].prefix;
+  const best = candidates.filter((entry) => entry.prefix === bestPrefix);
+  return best.length === 1 ? best[0].thread : null;
+}
+
+function threadTaskCardDraftTargetThreads(draft) {
+  return threadTaskCardDraftTargetIds(draft).map((threadId) => ({
+    threadId,
+    thread: findThreadById(threadId) || recoverVisibleThreadForDraftTargetId(threadId),
+  }));
+}
+
+function canRecoverFailedThreadTaskCardDraft(draft, draftState) {
+  if (!draft || !draftState || draftState.status !== "failed") return false;
+  const error = String(draftState.error || "");
+  if (!/Target thread is missing from the visible thread list/i.test(error)) return false;
+  return threadTaskCardDraftTargetIds(draft).length > 0;
+}
+
+function matchingThreadTaskCardsForDraft(draft, turn) {
+  const thread = state.currentThread;
+  const cards = Array.isArray(thread && thread.threadTaskCards) ? thread.threadTaskCards : [];
+  const targetIds = new Set(threadTaskCardDraftTargetIds(draft));
+  const sourceThreadId = String(thread && thread.id || state.currentThreadId || "");
+  const sourceTurnId = String(turn && turn.id || "");
+  const title = String(draft && draft.title || "").trim();
+  const body = String(draft && draft.body || "").trim();
+  return cards.filter((card) => {
+    if (!card) return false;
+    if (sourceThreadId && String(card.source && card.source.threadId || "") !== sourceThreadId) return false;
+    if (sourceTurnId && String(card.source && card.source.turnId || "") !== sourceTurnId) return false;
+    if (targetIds.size && !targetIds.has(String(card.target && card.target.threadId || ""))) return false;
+    if (title && String(card.message && card.message.title || "").trim() !== title) return false;
+    if (body && String(card.message && card.message.body || "").trim() !== body) return false;
+    return true;
+  });
+}
+
+function upsertThreadTaskCardOnThread(thread, card) {
+  if (!thread || !card) return;
+  const existing = Array.isArray(thread.threadTaskCards) ? thread.threadTaskCards : [];
+  thread.threadTaskCards = [card, ...existing.filter((entry) => String(entry && entry.id || "") !== String(card.id || ""))];
+}
+
+function incrementPendingIncomingTaskCardCount(threadId, delta = 1) {
+  const thread = findThreadById(threadId);
+  const currentThread = state.currentThread && String(state.currentThread.id || "") === String(threadId || "") ? state.currentThread : null;
+  const base = thread || currentThread;
+  if (!base) return;
+  const current = Math.max(0, Number(base.pendingIncomingTaskCardCount) || 0);
+  const next = Math.max(0, current + Number(delta || 0));
+  const outgoing = Math.max(0, Number(base.pendingOutgoingTaskCardCount) || 0);
+  if (thread) {
+    thread.pendingIncomingTaskCardCount = next;
+    thread.pendingTaskCardCount = next + outgoing;
+  }
+  if (currentThread) {
+    currentThread.pendingIncomingTaskCardCount = next;
+    currentThread.pendingTaskCardCount = next + outgoing;
+  }
+}
+
+function incrementPendingOutgoingTaskCardCount(threadId, delta = 1) {
+  const thread = findThreadById(threadId);
+  const currentThread = state.currentThread && String(state.currentThread.id || "") === String(threadId || "") ? state.currentThread : null;
+  const base = thread || currentThread;
+  if (!base) return;
+  const current = Math.max(0, Number(base.pendingOutgoingTaskCardCount) || 0);
+  const next = Math.max(0, current + Number(delta || 0));
+  const incoming = Math.max(0, Number(base.pendingIncomingTaskCardCount) || 0);
+  if (thread) {
+    thread.pendingOutgoingTaskCardCount = next;
+    thread.pendingTaskCardCount = incoming + next;
+  }
+  if (currentThread) {
+    currentThread.pendingOutgoingTaskCardCount = next;
+    currentThread.pendingTaskCardCount = incoming + next;
+  }
+}
+
+function settleCurrentThreadTaskCard(cardId, nextStatus, nextCard = null) {
+  const thread = state.currentThread;
+  if (!thread || !Array.isArray(thread.threadTaskCards)) return;
+  const id = String(cardId || "").trim();
+  if (!id) return;
+  let settledCard = null;
+  thread.threadTaskCards = thread.threadTaskCards.map((entry) => {
+    if (String(entry && entry.id || "") !== id) return entry;
+    settledCard = Object.assign({}, entry || {}, nextCard || {}, { status: nextStatus || (nextCard && nextCard.status) || entry.status });
+    return settledCard;
+  });
+  if (!settledCard) return;
+  if (settledCard.threadRole === "target") incrementPendingIncomingTaskCardCount(thread.id, -1);
+  if (settledCard.threadRole === "source") incrementPendingOutgoingTaskCardCount(thread.id, -1);
+  renderThreads();
+  renderCurrentThread();
+}
+
+function resolveTargetThreadReference(input) {
+  const raw = String(input || "").trim();
+  if (!raw) return null;
+  const lowered = raw.toLowerCase();
+  return state.threads.find((thread) => thread
+    && thread.id !== state.currentThreadId
+    && (
+      String(thread.id || "").toLowerCase() === lowered
+      || String(threadTitleForDisplay(thread) || "").trim().toLowerCase() === lowered
+    )) || null;
+}
+
+function resolveTargetThreadReferences(input) {
+  const parts = String(input || "")
+    .split(/[\n,;，；]+/u)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const seen = new Set();
+  const targets = [];
+  for (const part of parts) {
+    const thread = resolveTargetThreadReference(part);
+    const id = String((thread && thread.id) || part || "").trim();
+    if (!id || id === state.currentThreadId || seen.has(id)) continue;
+    seen.add(id);
+    targets.push({ threadId: id, thread });
+    if (targets.length >= 12) break;
+  }
+  return targets;
+}
+
+async function refreshCurrentThreadAfterTaskCard() {
+  if (!state.currentThreadId) return;
+  await refreshCurrentThread();
+  loadThreads({ silent: true }).catch(showError);
+}
+
+function currentThreadHasTurn(turnId) {
+  const targetTurnId = String(turnId || "").trim();
+  if (!targetTurnId || !state.currentThread) return false;
+  const turns = Array.isArray(state.currentThread.turns) ? state.currentThread.turns : [];
+  return turns.some((turn) => String(turn && turn.id || "") === targetTurnId);
+}
+
+async function waitForCurrentThreadTurn(turnId, options = {}) {
+  const targetTurnId = String(turnId || "").trim();
+  if (!targetTurnId || !state.currentThreadId) return false;
+  const timeoutMs = Math.max(500, Number(options.timeoutMs) || 10000);
+  const intervalMs = Math.max(150, Number(options.intervalMs) || 500);
+  const deadline = Date.now() + timeoutMs;
+  while (state.currentThreadId && Date.now() <= deadline) {
+    await refreshCurrentThread();
+    if (!state.currentThreadId) return false;
+    if (currentThreadHasTurn(targetTurnId)) {
+      state.pendingPluginRouteHint = normalizePluginRouteHint({
+        pluginId: "codex-mobile",
+        route: "thread-turn",
+        threadId: state.currentThreadId,
+        itemId: targetTurnId,
+      });
+      renderCurrentThread();
+      return true;
+    }
+    await sleep(intervalMs);
+  }
+  return currentThreadHasTurn(targetTurnId);
+}
+
+async function createThreadTaskCardFromCurrent(event) {
+  if (event) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  const thread = state.currentThread;
+  if (!thread || !thread.id) return;
+  const targetInput = window.prompt("Target thread id or exact title; separate multiple targets with commas", "");
+  if (targetInput == null) return;
+  const targets = resolveTargetThreadReferences(targetInput);
+  if (!targets.length) {
+    showError(new Error("At least one different target thread is required"));
+    return;
+  }
+  const title = window.prompt("Task card title", `Need response from ${threadTitleForDisplay(thread) || thread.id}`) || "";
+  if (!String(title).trim()) return;
+  const body = window.prompt("Task card body", "") || "";
+  if (!String(body).trim()) return;
+  $("connectionState").classList.remove("error");
+  $("connectionState").textContent = "Creating task card";
+  try {
+    const targetWorkspaceIds = {};
+    for (const target of targets) {
+      if (target.thread) targetWorkspaceIds[target.threadId] = String(target.thread.cwd || "");
+    }
+    await api("/api/thread-task-cards", {
+      method: "POST",
+      body: JSON.stringify({
+        sourceWorkspaceId: thread.cwd || state.selectedCwd || "",
+        sourceThreadId: thread.id,
+        sourceTurnId: currentLiveTurn() ? currentLiveTurn().id : "",
+        sourceThreadTitle: threadTitleForDisplay(thread) || thread.id,
+        targetThreadIds: targets.map((target) => target.threadId),
+        targetWorkspaceIds,
+        idempotencyKey: `task-card:${thread.id}:${Date.now()}:${Math.random().toString(16).slice(2, 8)}`,
+        format: "markdown",
+        title: String(title).trim(),
+        summary: summarizeTaskCardText(body),
+        body: String(body).trim(),
+      }),
+      timeoutMs: 30000,
+    });
+    $("connectionState").textContent = "Task card created";
+    await refreshCurrentThreadAfterTaskCard();
+  } catch (err) {
+    showError(err);
+  }
 }
 
 function startThreadRequestBody(sourceThread = null, options = {}) {
@@ -4635,141 +8674,15 @@ function startThreadRequestBody(sourceThread = null, options = {}) {
   };
 }
 
-function actionWidthForThreadRow(row) {
-  const action = row && row.querySelector(".thread-row-actions");
-  return Math.max(72, Math.round(action ? action.getBoundingClientRect().width : 86));
-}
-
-function threadSwipeTargetRow(target) {
+function threadActionTargetRow(target) {
   if (!target || !target.closest) return null;
-  if (target.closest("[data-thread-archive]")) return null;
   return target.closest("[data-thread-row]");
-}
-
-function releaseThreadSwipeCapture(swipe) {
-  if (!swipe || !swipe.row || swipe.pointerId == null) return;
-  try {
-    if (swipe.row.hasPointerCapture && swipe.row.hasPointerCapture(swipe.pointerId)) {
-      swipe.row.releasePointerCapture(swipe.pointerId);
-    }
-  } catch (_) {
-    // Pointer capture release is best-effort across mobile browsers.
-  }
-}
-
-function beginThreadSwipeAt(target, startX, startY, options = {}) {
-  const row = threadSwipeTargetRow(target);
-  if (!row) return;
-  state.threadSwipe = {
-    row,
-    threadId: row.dataset.threadRow || "",
-    startX: Number(startX || 0),
-    startY: Number(startY || 0),
-    currentX: Number(startX || 0),
-    moved: false,
-    wasOpen: row.classList.contains("swipe-open"),
-    actionWidth: actionWidthForThreadRow(row),
-    pointerId: options.pointerId,
-    source: options.source || "pointer",
-  };
-  try {
-    if (row.setPointerCapture && options.pointerId != null) row.setPointerCapture(options.pointerId);
-  } catch (_) {
-    // Pointer capture is a stability optimization, not required.
-  }
-}
-
-function beginThreadSwipe(event) {
-  if (event.pointerType === "touch") return;
-  if (event.button != null && event.button !== 0) return;
-  beginThreadSwipeAt(event.target, event.clientX, event.clientY, {
-    pointerId: event.pointerId,
-    source: "pointer",
-  });
-}
-
-function moveThreadSwipeTo(xValue, yValue, event) {
-  const swipe = state.threadSwipe;
-  if (!swipe || !swipe.row) return;
-  const x = Number(xValue || 0);
-  const y = Number(yValue || 0);
-  const dx = x - swipe.startX;
-  const dy = y - swipe.startY;
-  if (!swipe.moved && Math.abs(dx) < 10) return;
-  if (!swipe.moved && Math.abs(dy) > Math.abs(dx)) {
-    releaseThreadSwipeCapture(swipe);
-    state.threadSwipe = null;
-    return;
-  }
-  swipe.moved = true;
-  swipe.currentX = x;
-  if (event && event.cancelable !== false) event.preventDefault();
-  const base = swipe.wasOpen ? -swipe.actionWidth : 0;
-  const offset = Math.max(-swipe.actionWidth, Math.min(0, base + dx));
-  swipe.row.style.setProperty("--thread-swipe-x", `${Math.round(offset)}px`);
-  swipe.row.classList.add("swiping");
-}
-
-function moveThreadSwipe(event) {
-  const swipe = state.threadSwipe;
-  if (swipe && swipe.source === "touch") return;
-  moveThreadSwipeTo(event.clientX, event.clientY, event);
-}
-
-function finishThreadSwipe() {
-  const swipe = state.threadSwipe;
-  state.threadSwipe = null;
-  if (!swipe || !swipe.row) return;
-  releaseThreadSwipeCapture(swipe);
-  swipe.row.classList.remove("swiping");
-  const dx = Number(swipe.currentX || swipe.startX) - swipe.startX;
-  if (!swipe.moved) return;
-  const openThreshold = Math.min(28, swipe.actionWidth * 0.32);
-  const shouldOpen = swipe.wasOpen
-    ? dx > 32 ? false : true
-    : dx < -openThreshold;
-  state.suppressThreadClickUntil = Date.now() + 1200;
-  state.suppressThreadClickThreadId = swipe.threadId;
-  setThreadActionOpen(swipe.threadId, shouldOpen);
-}
-
-function endThreadSwipe() {
-  const swipe = state.threadSwipe;
-  if (swipe && swipe.source === "touch") return;
-  finishThreadSwipe();
-}
-
-function cancelThreadSwipe() {
-  const swipe = state.threadSwipe;
-  if (swipe && swipe.source === "touch") return;
-  finishThreadSwipe();
 }
 
 function primaryTouch(event) {
   return (event.touches && event.touches[0])
     || (event.changedTouches && event.changedTouches[0])
     || null;
-}
-
-function beginThreadSwipeTouch(event) {
-  if (event.touches && event.touches.length > 1) return;
-  const touch = primaryTouch(event);
-  if (!touch) return;
-  beginThreadSwipeAt(event.target, touch.clientX, touch.clientY, { source: "touch" });
-}
-
-function moveThreadSwipeTouch(event) {
-  const swipe = state.threadSwipe;
-  if (!swipe || swipe.source !== "touch") return;
-  const touch = primaryTouch(event);
-  if (!touch) return;
-  moveThreadSwipeTo(touch.clientX, touch.clientY, event);
-}
-
-function endThreadSwipeTouch() {
-  const swipe = state.threadSwipe;
-  if (!swipe || swipe.source !== "touch") return;
-  finishThreadSwipe();
 }
 
 function startedThreadId(result) {
@@ -4887,22 +8800,16 @@ async function resumeRememberedContinuationJob() {
 async function startNewThreadFromThread(sourceThread, event) {
   if (event) event.preventDefault();
   if (event) event.stopPropagation();
-  closeThreadActions();
   if (state.continuationBusy) return;
-  const button = event && event.currentTarget;
   const thread = sourceThread || state.currentThread || {};
-  const sourceThreadId = thread.id || state.currentThreadId || "";
-  const title = thread.name || thread.preview || thread.id || "current thread";
-  const size = rolloutSizeText(thread);
+  if (!continuationDialogOpen()) {
+    openContinuationDialog(thread);
+    return;
+  }
+  const button = event && event.currentTarget;
   const cwd = thread.cwd ? String(thread.cwd).trim() : String(state.selectedCwd || "").trim();
-  const archiveConfirmed = window.confirm([
-    `压缩续接“${title}”？`,
-    "",
-    "会创建一个同工作区的新 session。",
-    "成功后自动归档旧 session。",
-    size ? `当前大小：${size}` : "",
-  ].filter((line) => line !== "").join("\n"));
-  if (!archiveConfirmed) return;
+  closeContinuationDialog();
+  const sourceThreadId = thread.id || state.currentThreadId || "";
   const body = {
     cwd,
     sourceThreadId: thread.id || "",
@@ -4945,14 +8852,9 @@ async function startNewThreadFromCurrent(event) {
   await startNewThreadFromThread(state.currentThread, event);
 }
 
-async function archiveThreadFromList(event) {
-  if (event) {
-    event.preventDefault();
-    event.stopPropagation();
-  }
-  closeThreadActions();
-  const threadId = event && event.currentTarget ? event.currentTarget.dataset.threadArchive : "";
-  const thread = state.threads.find((entry) => entry.id === threadId);
+async function archiveThread(threadId, button = null) {
+  const id = String(threadId || "");
+  const thread = state.threads.find((entry) => entry.id === id);
   if (!thread) {
     showError(new Error("Thread is no longer in the current list"));
     return;
@@ -4960,7 +8862,6 @@ async function archiveThreadFromList(event) {
   const title = threadTitleForDisplay(thread) || "会话";
   const archiveConfirmed = window.confirm(`归档“${title}”？`);
   if (!archiveConfirmed) return;
-  const button = event && event.currentTarget;
   if (button) button.disabled = true;
   $("connectionState").classList.remove("error");
   $("connectionState").textContent = "正在归档会话";
@@ -4971,13 +8872,177 @@ async function archiveThreadFromList(event) {
       clearCurrentThreadSelection();
       renderCurrentThread();
     }
-    state.openThreadActionId = "";
     loadThreads().catch(showError);
   } catch (err) {
     showError(err);
   } finally {
     if (button) button.disabled = false;
   }
+}
+
+function taskCardStatusLabel(status) {
+  const text = String(status || "pending");
+  return {
+    pending: "Pending",
+    approving: "Approving",
+    approved: "Approved",
+    deleted: "Deleted",
+    revoked: "Revoked",
+    replied: "Replied",
+  }[text] || text;
+}
+
+function taskCardDirectionLabel(card) {
+  if (!card) return "Task card";
+  if (card.threadRole === "target") {
+    return `Task card from ${card.source && (card.source.title || card.source.threadId || card.source.workspaceId || "source thread")}`;
+  }
+  if (card.threadRole === "source") {
+    return `Task card to ${card.target && (card.target.threadId || card.target.workspaceId || "target thread")}`;
+  }
+  return "Task card";
+}
+
+function taskCardDetailLines(card) {
+  if (!card) return [];
+  const workflow = card.workflow && card.workflow.mode === "autonomous" ? card.workflow : null;
+  return [
+    card.target && card.threadRole === "source" ? `Target thread: ${card.target.threadId}` : "",
+    card.source && card.threadRole === "target" ? `Source workspace: ${card.source.workspaceId}` : "",
+    workflow ? `Workflow: autonomous${workflow.authorized ? " (authorized)" : " (first approval required)"}` : "",
+    workflow && workflow.id ? `Workflow id: ${workflow.id}` : "",
+    card.injectedTurnId ? `Injected turn: ${card.injectedTurnId}` : "",
+  ].filter(Boolean);
+}
+
+function threadTaskCardSummaryLine(text) {
+  return truncateSingleLine(String(text || "").trim(), 220);
+}
+
+function renderThreadTaskCardExpandable(preview, sections) {
+  const blocks = (Array.isArray(sections) ? sections : []).filter(Boolean);
+  if (!blocks.length) return "";
+  return `<details class="approval-details">
+    <summary><span>${escapeHtml(threadTaskCardSummaryLine(preview) || "Show details")}</span></summary>
+    ${blocks.join("")}
+  </details>`;
+}
+
+function renderThreadTaskCardActions(card) {
+  if (!card) return "";
+  if (card.canApprove || card.canDelete || card.canReply || card.canRevoke) {
+    const buttons = [];
+    const approveLabel = card.workflow && card.workflow.mode === "autonomous" ? "Approve workflow" : "Approve";
+    if (card.canApprove) buttons.push(`<button class="approval-button allow" type="button" data-task-card-action="approve" data-task-card-id="${escapeHtml(card.id)}">${escapeHtml(approveLabel)}</button>`);
+    if (card.canReply) buttons.push(`<button class="approval-button allow" type="button" data-task-card-action="reply" data-task-card-id="${escapeHtml(card.id)}">Reply</button>`);
+    if (card.canDelete) buttons.push(`<button class="approval-button deny" type="button" data-task-card-action="delete" data-task-card-id="${escapeHtml(card.id)}">Delete</button>`);
+    if (card.canRevoke) buttons.push(`<button class="approval-button deny" type="button" data-task-card-action="revoke" data-task-card-id="${escapeHtml(card.id)}">Revoke</button>`);
+    return `<div class="approval-actions">${buttons.join("")}</div>`;
+  }
+  return "";
+}
+
+function renderThreadTaskCard(card, previousKeys = new Set()) {
+  const key = `task-card|${card.id}`;
+  const status = String(card.status || "pending");
+  const detail = taskCardDetailLines(card).join("\n");
+  const summary = threadTaskCardSummaryLine(card.message && card.message.summary ? card.message.summary : "");
+  const body = card.message && card.message.body ? `<pre class="approval-detail">${escapeHtml(card.message.body)}</pre>` : "";
+  const compact = status !== "pending" ? " compact" : "";
+  const detailBlocks = [
+    detail ? `<pre class="approval-detail">${escapeHtml(detail)}</pre>` : "",
+    body,
+  ];
+  return `<section class="approval-card thread-task-card${compact}${entryAnimationClass(key, previousKeys)} ${escapeHtml(status)}" data-render-key="${escapeHtml(key)}" data-task-card="${escapeHtml(card.id)}">
+    <div class="approval-head">
+      <div>
+        <div class="approval-title">${escapeHtml(taskCardDirectionLabel(card))}</div>
+        <div class="approval-method">${escapeHtml(card.message && card.message.title || "Task card")}</div>
+      </div>
+      <span class="approval-status">${escapeHtml(taskCardStatusLabel(status))}</span>
+    </div>
+    ${summary ? `<div class="approval-summary-line">${escapeHtml(summary)}</div>` : ""}
+    ${renderThreadTaskCardExpandable(summary || detail || (card.message && card.message.title) || "Task card details", detailBlocks)}
+    ${renderThreadTaskCardActions(card)}
+  </section>`;
+}
+
+function renderThreadTaskCards(thread, previousKeys = new Set()) {
+  const cards = threadTaskCardsForThread(thread);
+  if (!cards.length) return "";
+  return `<div class="approval-stack thread-task-card-stack">
+    ${cards.map((card) => renderThreadTaskCard(card, previousKeys)).join("")}
+  </div>`;
+}
+
+function threadTaskCardDraftState(key) {
+  return state.threadTaskCardDraftStates.get(String(key || "")) || { status: "pending", error: "", cardId: "" };
+}
+
+function threadTaskCardDraftStatusLabel(status) {
+  return {
+    pending: "Draft",
+    creating: "Creating",
+    created: "Created",
+    dismissed: "Dismissed",
+    failed: "Failed",
+  }[status] || "Draft";
+}
+
+function threadTaskCardDraftDetailLines(draft, targetRefs, draftState) {
+  const refs = Array.isArray(targetRefs) ? targetRefs : [];
+  const targetLine = refs.length
+    ? `Target threads: ${refs.map((entry) => {
+      const thread = entry && entry.thread;
+      return thread ? (thread.title || thread.id || entry.threadId) : (entry && entry.threadId || "");
+    }).filter(Boolean).join(", ")}`
+    : "";
+  const missing = refs.filter((entry) => entry && !entry.thread).map((entry) => entry.threadId).filter(Boolean);
+  return [
+    targetLine,
+    draft && draft.workflowMode === "autonomous" ? `Workflow: autonomous${draft.workflowId ? ` (${draft.workflowId})` : " (new)"}` : "",
+    missing.length ? `Missing targets: ${missing.join(", ")}` : "",
+    draft.error ? `Model note: ${draft.error}` : "",
+    draftState.error ? `Last error: ${draftState.error}` : "",
+  ].filter(Boolean);
+}
+
+function renderThreadTaskCardDraftActions(draftKey, draft, draftState) {
+  if (!draft || draftState.status === "pending" || draftState.status === "creating" || draftState.status === "created" || draftState.status === "dismissed") return "";
+  if (draftState.status === "failed") {
+    return `<div class="approval-actions">
+      <button class="approval-button deny" type="button" data-task-card-draft-action="dismiss" data-task-card-draft-key="${escapeHtml(draftKey)}">Dismiss</button>
+    </div>`;
+  }
+  return `<div class="approval-actions">
+    <button class="approval-button deny" type="button" data-task-card-draft-action="dismiss" data-task-card-draft-key="${escapeHtml(draftKey)}">Dismiss</button>
+  </div>`;
+}
+
+function renderThreadTaskCardDraft(draft, item, turn, previousKeys = new Set(), draftKey = "", draftState = null) {
+  if (!draft || !item || !turn) return "";
+  const resolvedDraftKey = draftKey || threadTaskCardDraftKeyForDraft(turn, draft, item);
+  const resolvedDraftState = draftState || threadTaskCardDraftState(resolvedDraftKey);
+  const targetRefs = threadTaskCardDraftTargetThreads(draft);
+  const compact = resolvedDraftState.status === "created" || resolvedDraftState.status === "dismissed" ? " compact" : "";
+  const detail = threadTaskCardDraftDetailLines(draft, targetRefs, resolvedDraftState).join("\n");
+  const summary = threadTaskCardSummaryLine(draft.summary || draft.error || "");
+  const detailBlocks = [
+    detail ? `<pre class="approval-detail">${escapeHtml(detail)}</pre>` : "",
+    draft.body ? `<pre class="approval-detail">${escapeHtml(draft.body)}</pre>` : "",
+  ];
+  return `<section class="approval-card thread-task-card-draft${compact}${entryAnimationClass(draftKey, previousKeys)} ${escapeHtml(draftState.status)}" data-render-key="${escapeHtml(draftKey)}" data-task-card-draft="${escapeHtml(draftKey)}">
+    <div class="approval-head">
+      <div>
+        <div class="approval-title">Cross-thread task card draft</div>
+        <div class="approval-method">${escapeHtml(draft.title || "Task card draft")}</div>
+      </div>
+      <span class="approval-status">${escapeHtml(threadTaskCardDraftStatusLabel(resolvedDraftState.status))}</span>
+    </div>
+    ${summary ? `<div class="approval-summary-line">${escapeHtml(summary)}</div>` : ""}
+    ${renderThreadTaskCardExpandable(summary || detail || draft.title || "Task card draft details", detailBlocks)}
+    ${renderThreadTaskCardDraftActions(resolvedDraftKey, draft, resolvedDraftState)}
+  </section>`;
 }
 
 function approvalTitle(method) {
@@ -5131,7 +9196,6 @@ function renderTurn(turn, previousKeys = new Set()) {
     return { html, sourceIndex, order: 1 };
   }).filter((entry) => entry && entry.html);
   const items = renderedItems
-    .concat(leavingItemsForTurn(turn))
     .sort((a, b) => (a.sourceIndex - b.sourceIndex) || (a.order - b.order))
     .map((entry) => entry.html)
     .join("");
@@ -5140,7 +9204,11 @@ function renderTurn(turn, previousKeys = new Set()) {
   const approvalsHtml = turnApprovals.length
     ? `<div class="approval-stack in-turn">${turnApprovals.map((request) => renderApprovalRequest(request, previousKeys)).join("")}</div>`
     : "";
-  if (!items.trim() && !approvalsHtml.trim()) return "";
+  const draftHtml = renderTurnThreadTaskCardDraft(turn, previousKeys);
+  const pendingDraftHtml = !draftHtml && !turnHasThreadTaskCardDraftResponse(turn) && isLatestTurn(turn) && isLiveTurn(turn) && turnHasThreadTaskCardRequest(turn)
+    ? renderPendingThreadTaskCardDraft("Generating cross-thread task card draft...", "Generating")
+    : "";
+  if (!items.trim() && !approvalsHtml.trim() && !draftHtml.trim() && !pendingDraftHtml.trim()) return "";
   const turnKey = stableTurnKey(turn);
   const statusKey = stableTurnKey(turn, "status");
   const duration = turn.durationMs ? ` | ${formatElapsedTime(Math.round(turn.durationMs / 1000))}` : "";
@@ -5149,27 +9217,47 @@ function renderTurn(turn, previousKeys = new Set()) {
   return `<article class="turn" data-turn="${escapeHtml(turn.id)}" data-render-key="${escapeHtml(turnKey)}">
     ${items}${approvalsHtml}
     ${showStatusLine ? `<div class="turn-status${entryAnimationClass(statusKey, previousKeys)}" data-render-key="${escapeHtml(statusKey)}">${escapeHtml(displayTurnStatus(turn))}${duration}</div>` : ""}
+    ${draftHtml}${pendingDraftHtml}
   </article>`;
 }
 
 function renderLiveOperation(item, turn, previousKeys = new Set(), index = 0) {
-  const operation = latestVisibleOperationItem(turn);
-  if (!operation || operation.item !== item) return "";
-  const lines = operationSummaryLines(item);
-  const body = lines.length ? `<div class="operation-body">${escapeHtml(lines.join("\n"))}</div>` : "";
   const status = statusText(item.status) || (item.completedAtMs ? "completed" : "running");
-  const title = operationTitle(item, status);
-  const key = stableTurnKey(turn, "live-operation");
-  return `<section class="item live-operation ${isCompletedStatus(status) ? "completed" : ""} ${escapeHtml(item.type || "item")}" data-item="${escapeHtml(item.id || "")}" data-render-key="${escapeHtml(key)}">
-    <div class="item-head"><span>${escapeHtml(title)}</span><span>${escapeHtml(status)}</span></div>
+  const key = stableOperationRenderKey(turn, item, index);
+  return renderOperationCard(item, key, { status });
+}
+
+function renderOperationCard(item, key, options = {}) {
+  const status = options.status || statusText(item.status) || (item.completedAtMs ? "completed" : "running");
+  const type = options.type || item.type || "item";
+  const title = operationTitle(item);
+  const detail = operationDetailText(item);
+  const durationData = operationDurationData(item, status);
+  const duration = durationData
+    ? `<time class="operation-duration" ${operationDurationAttrs(durationData)} title="${escapeHtml(`Elapsed ${durationData.text}`)}">${escapeHtml(durationData.text)}</time>`
+    : "";
+  const classes = [
+    "item",
+    "live-operation",
+    options.extraClass || "",
+    isCompletedStatus(status) ? "completed" : "",
+    type,
+  ].filter(Boolean).map(escapeHtml).join(" ");
+  const body = detail
+    ? `<div class="operation-detail-line"><span class="operation-detail">${escapeHtml(detail)}</span></div>`
+    : "";
+  return `<section class="${classes}" data-item="${escapeHtml(item.id || "")}" data-render-key="${escapeHtml(key)}">
+    <div class="operation-meta-line"><span class="operation-meta-main"><span class="operation-title">${escapeHtml(title)}</span><span class="operation-status">${escapeHtml(status)}</span></span>${duration}</div>
     ${body}
   </section>`;
 }
 
-function operationTitle(item, status) {
-  const label = labelForItem(item);
-  if (isCompletedStatus(status)) return `${label} Completed`;
-  return label;
+function operationTitle(item) {
+  return labelForItem(item);
+}
+
+function operationDetailText(item) {
+  return operationSummaryLines(item).filter(Boolean).join(" | ");
 }
 
 function truncateSingleLine(value, maxChars = 96) {
@@ -5178,11 +9266,76 @@ function truncateSingleLine(value, maxChars = 96) {
   return `${text.slice(0, Math.max(0, maxChars - 1))}...`;
 }
 
-function operationFileNames(item) {
+function normalizeOperationIdentityValue(value) {
+  return String(value || "").replace(/\\/g, "/").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function stripMatchingOuterQuotes(value) {
+  const text = String(value || "").trim();
+  if (text.length >= 2) {
+    const first = text[0];
+    const last = text[text.length - 1];
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) return text.slice(1, -1).trim();
+  }
+  return text;
+}
+
+function operationCommandSummary(item) {
+  const raw = String(item && item.command || "").replace(/\s+/g, " ").trim();
+  if (!raw) return "";
+  const commandMatch = raw.match(/(?:^|\s)-(?:Command|c)\s+([\s\S]+)$/i);
+  if (commandMatch && /(?:powershell|pwsh)(?:\.exe)?/i.test(raw.slice(0, commandMatch.index + commandMatch[0].length))) {
+    const script = stripMatchingOuterQuotes(commandMatch[1]);
+    if (script) return truncateSingleLine(script, 180);
+  }
+  if (/(?:^|\s)-(?:EncodedCommand|enc|e)\b/i.test(raw) && /(?:powershell|pwsh)(?:\.exe)?/i.test(raw)) {
+    return "PowerShell -EncodedCommand";
+  }
+  return truncateSingleLine(raw, 180);
+}
+
+function operationCommandName(item) {
+  const raw = String(item && item.command || "").trim();
+  if (!raw) return "";
+  const quoted = raw.match(/^["']([^"']+)["']/);
+  const token = quoted ? quoted[1] : raw.split(/\s+/, 1)[0];
+  const name = shortPath(stripMatchingOuterQuotes(token));
+  return name || stripMatchingOuterQuotes(token);
+}
+
+function operationCommandGroupText(item) {
+  return operationCommandName(item);
+}
+
+function operationRawFileNames(item) {
   const values = Array.isArray(item.fileNames) && item.fileNames.length
     ? item.fileNames
     : collectFileNames(item.changes || item.arguments || item.result || item.contentItems);
-  return [...new Set(values.map((name) => truncateSingleLine(shortPath(name), 72)).filter(Boolean))].slice(0, 5);
+  return [...new Set(values.map((name) => String(name || "").trim()).filter(Boolean))].slice(0, 5);
+}
+
+function operationFileNames(item) {
+  return operationRawFileNames(item)
+    .map((name) => truncateSingleLine(shortPath(name), 72))
+    .filter(Boolean);
+}
+
+function operationGroupKey(item) {
+  if (!item || !isOperationalItem(item)) return "";
+  const type = isWebSearchLikeItem(item) ? "webSearch" : (item.type || "item");
+  const fileNames = operationRawFileNames(item)
+    .map(normalizeOperationIdentityValue)
+    .filter(Boolean)
+    .sort();
+  if (fileNames.length) return `${type}:files:${stableTextHash(fileNames.join("|"))}`;
+  if (item.command) return `${type}:command:${stableTextHash(normalizeOperationIdentityValue(operationCommandGroupText(item)))}`;
+  const searchSummary = isWebSearchLikeItem(item) ? operationSearchSummary(item) : "";
+  if (searchSummary) return `${type}:search:${stableTextHash(normalizeOperationIdentityValue(searchSummary))}`;
+  const toolParts = [item.server, item.namespace, item.tool].map(normalizeOperationIdentityValue).filter(Boolean);
+  if (toolParts.length) return `${type}:tool:${stableTextHash(toolParts.join("|"))}`;
+  const detail = operationDetailText(item);
+  if (detail) return `${type}:detail:${stableTextHash(normalizeOperationIdentityValue(detail))}`;
+  return item.id ? `${type}:item:${item.id}` : "";
 }
 
 function collectSearchSummaries(value, out = [], keyHint = "") {
@@ -5221,7 +9374,7 @@ function operationSummaryLines(item) {
     const names = operationFileNames(item);
     return names.length ? [names.join(", ")] : [];
   }
-  if (item.command) return [truncateMiddle(item.command, 180, "command")];
+  if (item.command) return [operationCommandSummary(item)];
   const searchSummary = isWebSearchLikeItem(item) ? operationSearchSummary(item) : "";
   if (searchSummary) return [truncateMiddle(searchSummary, 180, "search")];
   const names = operationFileNames(item);
@@ -5236,8 +9389,10 @@ function displayTurnStatus(turn) {
 }
 
 function renderContextCompaction(item, turn = null, previousKeys = new Set(), index = 0) {
+  const notice = contextCompactionNotice(item, turn);
+  if (!notice) return "";
   const key = stableItemKey(turn, item, index, "context");
-  return `<div class="context-compaction-note${entryAnimationClass(key, previousKeys)}" data-item="${escapeHtml(item.id || "")}" data-render-key="${escapeHtml(key)}">${escapeHtml(contextCompactionNotice(item, turn))}</div>`;
+  return `<div class="context-compaction-note${entryAnimationClass(key, previousKeys)}" data-item="${escapeHtml(item.id || "")}" data-render-key="${escapeHtml(key)}">${escapeHtml(notice)}</div>`;
 }
 
 function renderItem(item, turn = null, previousKeys = new Set(), index = 0) {
@@ -5245,15 +9400,74 @@ function renderItem(item, turn = null, previousKeys = new Set(), index = 0) {
   if (isLiveReasoning(item, turn)) return "";
   const type = item.type || "item";
   const key = stableItemKey(turn, item, index);
+  if (item.type === "turnUsageSummary") {
+    return `<section class="item${entryAnimationClass(key, previousKeys)} turnUsageSummary" data-item="${escapeHtml(item.id || "")}" data-render-key="${escapeHtml(key)}">
+      <div class="item-body">${renderTurnUsageSummary(item)}</div>
+    </section>`;
+  }
   const itemCopyKey = rememberCopyText(copyTextForItem(item));
   const itemCopyButton = copyButtonHtml(itemCopyKey, "复制全文", "item-copy-button");
+  const timestampHtml = renderItemTimestampHtml(item, turn);
   return `<section class="item${entryAnimationClass(key, previousKeys)} ${escapeHtml(type)}" data-item="${escapeHtml(item.id || "")}" data-render-key="${escapeHtml(key)}">
     <div class="item-head">
       <span>${escapeHtml(labelForItem(item))}</span>
-      <span class="item-head-actions"><span>${escapeHtml(item.status ? statusText(item.status) : "")}</span>${itemCopyButton}</span>
+      <span class="item-head-actions">${timestampHtml}<span>${escapeHtml(item.status ? statusText(item.status) : "")}</span>${itemCopyButton}</span>
     </div>
     <div class="item-body">${renderItemBody(item, turn)}</div>
   </section>`;
+}
+
+function renderItemTimestampHtml(item, turn = null) {
+  const timestampMs = itemTimestampMs(item, turn);
+  if (!timestampMs) return "";
+  const label = formatCardTimestamp(timestampMs, state.nowMs);
+  if (!label) return "";
+  const title = new Date(timestampMs).toLocaleString([], {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return `<time class="item-timestamp" datetime="${escapeHtml(new Date(timestampMs).toISOString())}" title="${escapeHtml(title)}">${escapeHtml(label)}</time>`;
+}
+
+function itemTimestampMs(item, turn = null) {
+  if (!item) return 0;
+  const itemStarted = numericTimestampMs(item.createdAtMs)
+    || numericTimestampMs(item.createdAt)
+    || numericTimestampMs(item.created_at_ms)
+    || numericTimestampMs(item.created_at)
+    || numericTimestampMs(item.startedAtMs)
+    || numericTimestampMs(item.startedAt)
+    || numericTimestampMs(item.started_at_ms)
+    || numericTimestampMs(item.started_at)
+    || numericTimestampMs(item.timestampMs)
+    || numericTimestampMs(item.timestamp);
+  if (itemStarted) return itemStarted;
+  if (item.type === "agentMessage" || item.type === "plan") {
+    return numericTimestampMs(item.completedAtMs)
+      || numericTimestampMs(item.completedAt)
+      || numericTimestampMs(item.completed_at_ms)
+      || numericTimestampMs(item.completed_at)
+      || turnCompletedAtMs(turn, state.currentThread)
+      || (isLiveTurn(turn) ? 0 : turnStartedAtMs(turn))
+      || 0;
+  }
+  if (isLiveTurn(turn) && isOperationalItem(item)) return 0;
+  return turnStartedAtMs(turn) || turnCompletedAtMs(turn, state.currentThread);
+}
+
+function turnStartedAtMs(turn) {
+  if (!turn) return 0;
+  return numericTimestampMs(turn.startedAtMs)
+    || numericTimestampMs(turn.startedAt)
+    || numericTimestampMs(turn.started_at_ms)
+    || numericTimestampMs(turn.started_at)
+    || numericTimestampMs(turn.createdAtMs)
+    || numericTimestampMs(turn.createdAt)
+    || numericTimestampMs(turn.created_at_ms)
+    || numericTimestampMs(turn.created_at);
 }
 
 function renderLiveReasoning(item, turn) {
@@ -5272,10 +9486,13 @@ function labelForItem(item) {
     commandExecution: "Command",
     fileChange: "File Change",
     collabAgentToolCall: "协作 Agent",
+    imageView: "Image",
+    imageGeneration: "Image",
     mcpToolCall: `MCP ${item.server || ""}.${item.tool || ""}`,
     dynamicToolCall: `${item.namespace ? item.namespace + "." : ""}${item.tool || "Tool"}`,
     plan: "Plan",
     contextCompaction: "Context",
+    turnUsageSummary: "Usage",
   };
   return map[item.type] || item.type || "Item";
 }
@@ -5285,12 +9502,33 @@ function copyTextForItem(item) {
   return item.text || "";
 }
 
+function imageUrlValue(part) {
+  if (!part || typeof part !== "object") return "";
+  const raw = part.url || part.image_url || part.imageUrl || "";
+  if (raw && typeof raw === "object") return String(raw.url || raw.uri || raw.href || "");
+  return String(raw || "");
+}
+
+function isInputTextPart(part) {
+  if (!part || typeof part !== "object") return false;
+  const type = String(part.type || "");
+  return type === "text" || type === "input_text";
+}
+
+function inputTextValue(part) {
+  if (!part || typeof part !== "object") return "";
+  if (typeof part.text === "string") return part.text;
+  if (typeof part.input_text === "string") return part.input_text;
+  if (part.type === "input_text" && typeof part.content === "string") return part.content;
+  return "";
+}
+
 function isInputImagePart(part) {
   if (!part || typeof part !== "object") return false;
   const type = String(part.type || "");
-  const url = String(part.url || part.image_url || "");
+  const url = imageUrlValue(part);
   if (isTruncatedImagePayloadPart(part)) return true;
-  return type === "image" || type === "localImage" || /^data:image\//i.test(url);
+  return type === "image" || type === "localImage" || type === "input_image" || type === "image_url" || /^data:image\//i.test(url);
 }
 
 function isTruncatedImagePayloadPart(part) {
@@ -5299,17 +9537,37 @@ function isTruncatedImagePayloadPart(part) {
   return /data:image\//i.test(preview) || /"type"\s*:\s*"image"/i.test(preview);
 }
 
+function attachmentSummaryMarkerMatch(source) {
+  return /(^|\r?\n)[ \t]*(?:>[ \t]*)?Uploaded attachments:[ \t]*(?:\r?\n|$)/.exec(source);
+}
+
+function stripAttachmentSummaryLinePrefix(line) {
+  return String(line || "").trim().replace(/^>[ \t]?/, "").trim();
+}
+
 function splitAttachmentSummaryText(text) {
   const source = String(text || "");
-  const marker = "Uploaded attachments:\n";
-  const markerIndex = source.indexOf(marker);
-  if (markerIndex < 0) return { text: source, attachments: [] };
-  const before = source.slice(0, markerIndex).trimEnd();
-  const lines = source.slice(markerIndex + marker.length)
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  return { text: before, attachments: lines.map(parseAttachmentLine).filter(Boolean) };
+  const markerMatch = attachmentSummaryMarkerMatch(source);
+  if (!markerMatch) return { text: source, attachments: [] };
+  const markerStart = markerMatch.index + (markerMatch[1] || "").length;
+  const before = source.slice(0, markerStart).trimEnd();
+  const attachments = [];
+  const remainder = [];
+  let parsingAttachments = true;
+  for (const line of source.slice(markerMatch.index + markerMatch[0].length).split(/\r?\n/)) {
+    const trimmed = stripAttachmentSummaryLinePrefix(line);
+    if (parsingAttachments && !trimmed) continue;
+    const attachment = parsingAttachments ? parseAttachmentLine(trimmed) : null;
+    if (attachment) {
+      attachments.push(attachment);
+      continue;
+    }
+    parsingAttachments = false;
+    remainder.push(line);
+  }
+  const after = remainder.join("\n").trimStart();
+  const visibleText = [before, after].filter(Boolean).join(before && after ? "\n\n" : "");
+  return { text: visibleText, attachments };
 }
 
 function parseAttachmentLine(line) {
@@ -5319,7 +9577,7 @@ function parseAttachmentLine(line) {
   return {
     name: match[1] || "attachment",
     meta,
-    path: match[3] || "",
+    path: (match[3] || "").trim(),
     isImage: /\bimage\b/i.test(meta),
   };
 }
@@ -5327,14 +9585,41 @@ function parseAttachmentLine(line) {
 function uploadFileUrl(filePath) {
   const params = new URLSearchParams({ path: filePath });
   if (state.key) params.set("key", state.key);
-  return `/api/uploads/file?${params.toString()}`;
+  return authenticatedApiContentUrl(`/api/uploads/file?${params.toString()}`);
+}
+
+function isCodexMobileUploadPath(filePath) {
+  const normalized = normalizeFsPath(filePath);
+  return normalized.includes("\\.codex-mobile-web\\uploads\\");
+}
+
+function imageContentUrlForPath(filePath) {
+  if (!filePath) return "";
+  return isCodexMobileUploadPath(filePath) ? uploadFileUrl(filePath) : localFilePreviewContentUrl(filePath);
+}
+
+function localAttachmentPreviewUrl(attachment) {
+  const value = String((attachment && (attachment.previewUrl || attachment.objectUrl || attachment.localUrl)) || "").trim();
+  return /^(blob:|data:image\/)/i.test(value) ? value : "";
 }
 
 function imageSourceForPart(part, attachment = null) {
-  if (attachment && attachment.path) return uploadFileUrl(attachment.path);
-  if (part.path) return uploadFileUrl(part.path);
-  const url = String(part.url || part.image_url || "");
+  const previewUrl = localAttachmentPreviewUrl(attachment);
+  if (previewUrl) return previewUrl;
+  if (attachment && attachment.path && isLikelyAbsoluteLocalPath(attachment.path)) return imageContentUrlForPath(attachment.path);
+  if (part.path) return imageContentUrlForPath(part.path);
+  const url = imageUrlValue(part);
+  if (isLikelyAbsoluteLocalPath(url)) return imageContentUrlForPath(url);
   return url || "";
+}
+
+function isLikelyAbsoluteLocalPath(value) {
+  const text = String(value || "").trim();
+  return /^[a-zA-Z]:[\\/]/.test(text) || /^\\\\/.test(text) || text.startsWith("/");
+}
+
+function canRenderImageAttachment(attachment) {
+  return Boolean(attachment && attachment.isImage && isLikelyAbsoluteLocalPath(attachment.path));
 }
 
 function renderInputText(text) {
@@ -5344,7 +9629,7 @@ function renderInputText(text) {
 
 function renderInputImage(part, attachment = null, index = 0) {
   const src = imageSourceForPart(part, attachment);
-  const label = (attachment && attachment.name) || shortPath(part.path || part.url || "") || `Image ${index + 1}`;
+  const label = (attachment && attachment.name) || shortPath(part.path || imageUrlValue(part) || "") || `Image ${index + 1}`;
   if (!src) return `<div class="input-attachment">${escapeHtml(label)}</div>`;
   return `<figure class="input-image">
     <img src="${escapeHtml(src)}" alt="${escapeHtml(label)}" loading="lazy">
@@ -5362,6 +9647,28 @@ function renderInputAttachment(attachment) {
   </div>`;
 }
 
+function renderAttachmentSummary(attachments, imageParts = []) {
+  const html = [];
+  const imageAttachments = (attachments || []).filter((attachment) => attachment.isImage);
+  const parts = Array.isArray(imageParts) ? imageParts : [];
+  parts.forEach((part, index) => {
+    html.push(renderInputImage(part, imageAttachments[index] || null, index));
+  });
+  const renderedImageAttachments = new Set();
+  if (!parts.length) {
+    imageAttachments
+      .filter(canRenderImageAttachment)
+      .forEach((attachment, index) => {
+        renderedImageAttachments.add(attachment);
+        html.push(renderInputImage({ path: attachment.path }, attachment, index));
+      });
+  }
+  (attachments || [])
+    .filter((attachment) => !renderedImageAttachments.has(attachment) && (!attachment.isImage || !parts.length))
+    .forEach((attachment) => html.push(renderInputAttachment(attachment)));
+  return html.join("");
+}
+
 function renderInputContent(content) {
   const parts = content || [];
   const imageParts = parts.filter(isInputImagePart);
@@ -5369,25 +9676,19 @@ function renderInputContent(content) {
   const html = [];
   for (const part of parts) {
     if (!part || isInputImagePart(part)) continue;
-    if (part.type === "text") {
-      const split = splitAttachmentSummaryText(part.text || "");
+    if (isInputTextPart(part)) {
+      const split = splitAttachmentSummaryText(visibleThreadTaskCardCommandText(inputTextValue(part)));
       if (split.text) html.push(renderInputText(split.text));
       attachments.push(...split.attachments);
       continue;
     }
     html.push(`<div class="input-text">${escapeHtml(compactStructuredForSignature(part))}</div>`);
   }
-  const imageAttachments = attachments.filter((attachment) => attachment.isImage);
-  imageParts.forEach((part, index) => {
-    html.push(renderInputImage(part, imageAttachments[index] || null, index));
-  });
-  attachments
-    .filter((attachment) => !attachment.isImage || !imageParts.length)
-    .forEach((attachment) => html.push(renderInputAttachment(attachment)));
+  html.push(renderAttachmentSummary(attachments, imageParts));
   return html.join("");
 }
 
-function renderMarkdown(value) {
+function renderMarkdown(value, markdownOptions = {}) {
   const renderer = window.CodexMarkdownRenderer;
   if (!renderer || typeof renderer.renderMarkdown !== "function") {
     return `<div class="markdown-body"><p>${escapeHtml(value || "")}</p></div>`;
@@ -5395,7 +9696,1028 @@ function renderMarkdown(value) {
   return renderer.renderMarkdown(value, {
     rememberCopyText,
     copyButtonHtml,
+    ...markdownOptions,
   });
+}
+
+function renderMarkdownWithAttachmentSummary(value) {
+  const split = splitAttachmentSummaryText(value || "");
+  if (!split.attachments.length) return renderMarkdown(value || "", { fencedTableMode: "preview" });
+  return [
+    split.text ? renderMarkdown(split.text, { fencedTableMode: "preview" }) : "",
+    renderAttachmentSummary(split.attachments),
+  ].filter(Boolean).join("");
+}
+
+function commandOutputBody(value) {
+  const text = String(value || "").replace(/\r\n?/g, "\n").trim();
+  if (!text) return "";
+  const marker = "\nOutput:\n";
+  const markerIndex = text.indexOf(marker);
+  if (markerIndex < 0) return text;
+  return text.slice(markerIndex + marker.length).trim();
+}
+
+function stripCommandOutputLineNumbers(value) {
+  const text = String(value || "");
+  if (!text) return "";
+  const lines = text.split("\n");
+  const numberedCount = lines.filter((line) => /^\s*\d+\t/.test(line)).length;
+  if (numberedCount < 3 || numberedCount < Math.ceil(lines.length * 0.4)) return text;
+  return lines.map((line) => line.replace(/^\s*\d+\t/, "")).join("\n");
+}
+
+function isMarkdownTableSeparatorLine(line) {
+  const cells = String(line || "").trim().replace(/^\||\|$/g, "").split("|");
+  return cells.length > 1 && cells.every((cell) => /^:?-{3,}:?$/.test(cell.trim()));
+}
+
+function containsMarkdownTable(value) {
+  const lines = String(value || "").split("\n");
+  for (let index = 0; index < lines.length - 1; index += 1) {
+    if (!lines[index].includes("|")) continue;
+    if (isMarkdownTableSeparatorLine(lines[index + 1])) return true;
+  }
+  return false;
+}
+
+function commandOutputMarkdownPreview(value, item = {}) {
+  if (!value || item.type !== "commandExecution") return "";
+  const body = stripCommandOutputLineNumbers(commandOutputBody(value));
+  if (!containsMarkdownTable(body)) return "";
+  return body;
+}
+
+function normalizeGitHubLinkPreview(value) {
+  if (!value || typeof value !== "object") return null;
+  const preview = value.preview && typeof value.preview === "object" ? value.preview : null;
+  if (!preview || !value.supported) return null;
+  const url = String(preview.url || value.url || "").trim();
+  if (!url) return null;
+  return {
+    provider: "github",
+    kind: String(preview.kind || "").trim(),
+    kindLabel: String(preview.kindLabel || "GitHub").trim() || "GitHub",
+    url,
+    title: String(preview.title || "").trim(),
+    subtitle: String(preview.subtitle || "").trim(),
+    description: String(preview.description || "").trim(),
+    meta: String(preview.meta || "").trim(),
+    avatarUrl: String(preview.avatarUrl || "").trim(),
+    accent: String(preview.accent || "").trim(),
+    state: String(preview.state || "").trim(),
+    stateLabel: String(preview.stateLabel || "").trim(),
+  };
+}
+
+function normalizeGithubPreviewUrl(value) {
+  let parsed;
+  try {
+    parsed = new URL(String(value || "").trim());
+  } catch (_) {
+    return "";
+  }
+  const host = String(parsed.hostname || "").toLowerCase();
+  if (host !== "github.com" && host !== "www.github.com") return "";
+  if (parsed.protocol !== "https:") return "";
+  return parsed.toString();
+}
+
+function gitHubLinkPreviewAccentClass(value) {
+  const accent = String(value || "").trim().toLowerCase();
+  if (accent === "open" || accent === "closed" || accent === "merged" || accent === "repo" || accent === "commit" || accent === "muted") {
+    return accent;
+  }
+  return "muted";
+}
+
+function renderGitHubLinkPreviewCard(preview) {
+  const accent = gitHubLinkPreviewAccentClass(preview && preview.accent);
+  const statePill = preview && preview.stateLabel
+    ? `<span class="github-link-card-state state-${escapeHtml(gitHubLinkPreviewAccentClass(preview.state || accent))}">${escapeHtml(preview.stateLabel)}</span>`
+    : "";
+  const avatar = preview && preview.avatarUrl
+    ? `<img class="github-link-card-avatar" src="${escapeHtml(preview.avatarUrl)}" alt="" loading="lazy">`
+    : `<span class="github-link-card-avatar github-link-card-avatar-fallback" aria-hidden="true">GH</span>`;
+  const subtitle = preview && preview.subtitle ? `<div class="github-link-card-subtitle">${escapeHtml(preview.subtitle)}</div>` : "";
+  const description = preview && preview.description ? `<div class="github-link-card-description">${escapeHtml(preview.description)}</div>` : "";
+  const meta = preview && preview.meta ? `<div class="github-link-card-meta">${escapeHtml(preview.meta)}</div>` : "";
+  return `<a class="github-link-card github-link-card-${escapeHtml(accent)}" href="${escapeHtml(preview.url)}" target="_blank" rel="noreferrer">
+    <div class="github-link-card-head">
+      <span class="github-link-card-badge">GitHub</span>
+      <span class="github-link-card-kind">${escapeHtml(preview.kindLabel || "GitHub")}</span>
+      ${statePill}
+    </div>
+    <div class="github-link-card-body">
+      ${avatar}
+      <div class="github-link-card-copy">
+        <div class="github-link-card-title">${escapeHtml(preview.title || preview.url)}</div>
+        ${subtitle}
+        ${description}
+        ${meta}
+      </div>
+    </div>
+  </a>`;
+}
+
+async function fetchGitHubLinkPreview(url) {
+  const cacheKey = String(url || "").trim();
+  if (!cacheKey) return null;
+  const cached = githubLinkPreviewCache.get(cacheKey);
+  if (cached && cached.value) return cached.value;
+  if (cached && cached.promise) return cached.promise;
+  const promise = api(`/api/link-previews/github?url=${encodeURIComponent(cacheKey)}`, {
+    timeoutMs: GITHUB_LINK_PREVIEW_TIMEOUT_MS,
+  })
+    .then((value) => {
+      const preview = normalizeGitHubLinkPreview(value);
+      githubLinkPreviewCache.set(cacheKey, { value: preview });
+      return preview;
+    })
+    .catch((err) => {
+      githubLinkPreviewCache.delete(cacheKey);
+      throw err;
+    });
+  githubLinkPreviewCache.set(cacheKey, { promise });
+  return promise;
+}
+
+function githubLinkPreviewHosts(root = document) {
+  if (!root || typeof root.querySelectorAll !== "function") return [];
+  const hosts = [];
+  const seen = new Set();
+  const push = (node) => {
+    if (!node || seen.has(node)) return;
+    seen.add(node);
+    hosts.push(node);
+  };
+  if (typeof root.matches === "function" && root.matches(".item-body, #filePreviewBody")) push(root);
+  root.querySelectorAll(".item-body, #filePreviewBody").forEach(push);
+  return hosts;
+}
+
+function gitHubLinkPreviewSummary(url) {
+  let parsed;
+  try {
+    parsed = new URL(String(url || "").trim());
+  } catch (_) {
+    return { repo: "GitHub", detail: "链接" };
+  }
+  const parts = parsed.pathname.split("/").filter(Boolean);
+  const repo = parts.length >= 2 ? `${parts[0]}/${parts[1]}` : "GitHub";
+  let detail = "Repository";
+  if (parts[2] === "issues" && parts[3]) detail = parsed.hash.startsWith("#issuecomment-") ? `#${parts[3]} comment` : `Issue #${parts[3]}`;
+  else if (parts[2] === "pull" && parts[3]) detail = `PR #${parts[3]}`;
+  else if (parts[2] === "commit" && parts[3]) detail = `Commit ${parts[3].slice(0, 7)}`;
+  return { repo, detail };
+}
+
+function gitHubLinkPreviewInlineHost(link) {
+  if (!link || typeof link.closest !== "function") return null;
+  return link.closest("li, td, th, p");
+}
+
+function gitHubLinkPreviewInsertContainer(inlineHost) {
+  if (!inlineHost) return null;
+  if (inlineHost.tagName !== "P") return inlineHost;
+  const next = inlineHost.nextElementSibling;
+  if (next && next.matches && next.matches('[data-github-link-preview-node="true"]')) return next;
+  inlineHost.insertAdjacentHTML("afterend", `<span class="github-link-preview-node" data-github-link-preview-node="true"></span>`);
+  return inlineHost.nextElementSibling;
+}
+
+function renderCollapsedGitHubLinkPreview(url) {
+  const summary = gitHubLinkPreviewSummary(url);
+  return `<span class="github-link-preview-inline" data-github-link-preview-inline="true">
+    <button type="button" class="github-link-card-compact" data-github-link-preview-expand="true" aria-expanded="false" aria-label="预览 GitHub 链接">
+      <span class="github-link-card-compact-badge">GitHub</span>
+      <span class="github-link-card-compact-title">${escapeHtml(summary.detail)} · ${escapeHtml(summary.repo)}</span>
+      <span class="github-link-card-compact-action">预览</span>
+    </button>
+    <span class="github-link-card-shell github-link-card-shell-deferred" hidden data-github-link-preview-url="${escapeHtml(url)}" data-github-link-preview-deferred="true">
+      <span class="github-link-card-placeholder">正在加载 GitHub 预览...</span>
+    </span>
+  </span>`;
+}
+
+function ensureInlineGitHubLinkPreviews(root = document) {
+  githubLinkPreviewHosts(root).forEach((host) => {
+    host.querySelectorAll("a[href]").forEach((link) => {
+      if (!link || typeof link.closest !== "function") return;
+      if (link.dataset.githubLinkPreviewAttached === "true") return;
+      if (link.closest(".github-link-card") || link.closest(".github-link-card-shell") || link.closest("[data-github-link-preview-inline]")) return;
+      if (link.closest("pre") || link.closest("code")) return;
+      const url = normalizeGithubPreviewUrl(link.getAttribute("href") || link.href || "");
+      if (!url) return;
+      const inlineHost = gitHubLinkPreviewInlineHost(link);
+      if (!inlineHost) return;
+      const insertContainer = gitHubLinkPreviewInsertContainer(inlineHost);
+      if (!insertContainer) return;
+      link.dataset.githubLinkPreviewAttached = "true";
+      insertContainer.insertAdjacentHTML("beforeend", renderCollapsedGitHubLinkPreview(url));
+    });
+  });
+}
+
+function renderGitHubLinkPreviewUnavailable(url, label = "无法加载 GitHub 预览") {
+  const safeUrl = normalizeGithubPreviewUrl(url);
+  const href = safeUrl || String(url || "").trim();
+  const link = href ? `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer">打开链接</a>` : "";
+  return `<span class="github-link-card-unavailable">${escapeHtml(label)}${link ? ` · ${link}` : ""}</span>`;
+}
+
+function setGitHubPreviewCompactExpanded(button, expanded) {
+  if (!button) return;
+  button.classList.toggle("expanded", Boolean(expanded));
+  button.setAttribute("aria-expanded", expanded ? "true" : "false");
+  const action = button.querySelector(".github-link-card-compact-action");
+  if (action) action.textContent = expanded ? "收起" : "预览";
+}
+
+function updateGitHubPreviewCompactTitle(slot, preview) {
+  if (!slot || !preview || !preview.title) return;
+  const wrapper = slot.closest ? slot.closest("[data-github-link-preview-inline]") : null;
+  const title = wrapper ? wrapper.querySelector(".github-link-card-compact-title") : null;
+  if (!title) return;
+  const kind = preview.kindLabel ? `${preview.kindLabel} · ` : "";
+  title.textContent = `${kind}${preview.title}`;
+}
+
+function toggleGitHubLinkPreview(button) {
+  const wrapper = button && button.closest ? button.closest("[data-github-link-preview-inline]") : null;
+  if (!wrapper) return;
+  const slot = wrapper.querySelector(".github-link-card-shell[data-github-link-preview-url]");
+  if (!slot) return;
+  const expanded = wrapper.dataset.githubLinkPreviewExpanded === "true";
+  if (expanded) {
+    wrapper.dataset.githubLinkPreviewExpanded = "false";
+    setGitHubPreviewCompactExpanded(button, false);
+    slot.hidden = true;
+    slot.classList.add("github-link-card-shell-deferred");
+    slot.dataset.githubLinkPreviewDeferred = "true";
+    return;
+  }
+  wrapper.dataset.githubLinkPreviewExpanded = "true";
+  setGitHubPreviewCompactExpanded(button, true);
+  slot.hidden = false;
+  slot.classList.remove("github-link-card-shell-deferred");
+  delete slot.dataset.githubLinkPreviewDeferred;
+  hydrateGitHubLinkCard(slot).catch(() => {});
+}
+
+async function hydrateGitHubLinkCard(slot) {
+  if (!slot || !slot.dataset) return;
+  if (typeof slot.matches === "function" && !slot.matches(".github-link-card-shell[data-github-link-preview-url]")) return;
+  const url = String(slot.dataset.githubLinkPreviewUrl || "").trim();
+  if (!url) return;
+  if (slot.dataset.githubLinkPreviewState === "done") return;
+  if (slot.dataset.githubLinkPreviewState === "loading") return;
+  slot.dataset.githubLinkPreviewState = "loading";
+  slot.classList.add("loading");
+  try {
+    const preview = await fetchGitHubLinkPreview(url);
+    if (!preview) {
+      slot.innerHTML = renderGitHubLinkPreviewUnavailable(url);
+      slot.dataset.githubLinkPreviewState = "unsupported";
+      slot.classList.remove("loading");
+      return;
+    }
+    slot.innerHTML = renderGitHubLinkPreviewCard(preview);
+    updateGitHubPreviewCompactTitle(slot, preview);
+    slot.dataset.githubLinkPreviewState = "done";
+    slot.classList.remove("loading");
+  } catch (_) {
+    slot.innerHTML = renderGitHubLinkPreviewUnavailable(url);
+    slot.dataset.githubLinkPreviewState = "error";
+    slot.classList.remove("loading");
+  }
+}
+
+function hydrateGitHubLinkCards(root = document) {
+  if (!root || typeof root.querySelectorAll !== "function") return;
+  ensureInlineGitHubLinkPreviews(root);
+  root.querySelectorAll('[data-github-link-preview-url]:not([data-github-link-preview-deferred="true"])').forEach((slot) => {
+    hydrateGitHubLinkCard(slot).catch(() => {});
+  });
+}
+
+function mermaidEffectiveTheme() {
+  const preferred = String(document.documentElement.getAttribute("data-theme") || "system").trim().toLowerCase();
+  if (preferred === "dark" || preferred === "light") return preferred;
+  return window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+}
+
+function mermaidThemeName() {
+  return mermaidEffectiveTheme() === "dark" ? "dark" : "default";
+}
+
+function mermaidConfig() {
+  return {
+    startOnLoad: false,
+    securityLevel: "strict",
+    theme: mermaidThemeName(),
+    fontFamily: "Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif",
+    flowchart: {
+      useMaxWidth: false,
+      htmlLabels: true,
+    },
+  };
+}
+
+function mermaidPreviewOpen() {
+  const dialog = $("mermaidPreviewDialog");
+  return Boolean(dialog && !dialog.classList.contains("hidden"));
+}
+
+function loadRuntimeScript(src, globalName) {
+  const existing = document.querySelector(`script[data-runtime-script="${src}"]`);
+  if (existing) {
+    if (!globalName || window[globalName]) return Promise.resolve(window[globalName] || true);
+    return new Promise((resolve, reject) => {
+      existing.addEventListener("load", () => resolve(window[globalName] || true), { once: true });
+      existing.addEventListener("error", () => reject(new Error(`Failed to load ${src}`)), { once: true });
+    });
+  }
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = src;
+    script.async = true;
+    script.dataset.runtimeScript = src;
+    script.onload = () => resolve(globalName ? window[globalName] : true);
+    script.onerror = () => reject(new Error(`Failed to load ${src}`));
+    document.head.appendChild(script);
+  });
+}
+
+function configureMermaidApi(mermaidApi, options = {}) {
+  if (!mermaidApi || typeof mermaidApi.initialize !== "function") return null;
+  const theme = mermaidThemeName();
+  if (!options.force && state.mermaidTheme === theme) return mermaidApi;
+  mermaidApi.initialize(mermaidConfig());
+  state.mermaidTheme = theme;
+  return mermaidApi;
+}
+
+async function ensureMermaidApi() {
+  if (window.mermaid && typeof window.mermaid.render === "function") {
+    return configureMermaidApi(window.mermaid, { force: !state.mermaidTheme });
+  }
+  if (state.mermaidLoadPromise) return state.mermaidLoadPromise;
+  state.mermaidLoadPromise = loadRuntimeScript(MERMAID_SCRIPT_URL, "mermaid")
+    .then((mermaidApi) => {
+      if (!mermaidApi || typeof mermaidApi.render !== "function") {
+        throw new Error("Mermaid runtime unavailable");
+      }
+      return configureMermaidApi(mermaidApi, { force: true });
+    })
+    .catch((err) => {
+      state.mermaidLoadPromise = null;
+      throw err;
+    });
+  return state.mermaidLoadPromise;
+}
+
+function mermaidCanvas(container) {
+  return container ? container.querySelector("[data-mermaid-canvas]") : null;
+}
+
+function mermaidViewer(container) {
+  return container ? container.querySelector("[data-mermaid-viewer]") : null;
+}
+
+function mermaidSourceFromContainer(container) {
+  const source = container && container.querySelector(".markdown-mermaid-source");
+  return source ? String(source.textContent || "") : String(container && container.dataset && container.dataset.mermaidSource || "");
+}
+
+function mermaidResetButton(container) {
+  return container ? container.querySelector("[data-mermaid-action='reset']") : null;
+}
+
+function updateMermaidResetLabel(container, scale) {
+  const button = mermaidResetButton(container);
+  if (button) button.textContent = `${Math.round(scale * 100)}%`;
+}
+
+function clampMermaidScale(scale) {
+  if (!Number.isFinite(scale)) return 1;
+  return Math.min(MERMAID_MAX_SCALE, Math.max(MERMAID_MIN_SCALE, scale));
+}
+
+function mermaidCurrentScale(container) {
+  return clampMermaidScale(Number(container && container.dataset ? container.dataset.mermaidScale || 1 : 1));
+}
+
+function mermaidSvgSize(svg) {
+  if (!svg) return { width: 640, height: 360 };
+  const viewBox = svg.viewBox && svg.viewBox.baseVal;
+  const width = Number((viewBox && viewBox.width) || svg.getAttribute("width") || 0);
+  const height = Number((viewBox && viewBox.height) || svg.getAttribute("height") || 0);
+  return {
+    width: width > 0 ? width : 640,
+    height: height > 0 ? height : 360,
+  };
+}
+
+function mermaidInitialScale(container, baseWidth) {
+  const viewerEl = mermaidViewer(container);
+  const fitWidth = viewerEl ? Math.max(0, viewerEl.clientWidth - 32) : 0;
+  if (!fitWidth || !Number.isFinite(baseWidth) || baseWidth <= 0 || baseWidth <= fitWidth) return 1;
+  return clampMermaidScale(fitWidth / baseWidth);
+}
+
+function applyMermaidScale(container, scale) {
+  const canvas = mermaidCanvas(container);
+  const artboard = canvas && canvas.querySelector(".markdown-mermaid-artboard");
+  if (!canvas || !artboard) return;
+  const nextScale = clampMermaidScale(scale);
+  const baseWidth = Number(artboard.dataset.baseWidth || 0) || 640;
+  const baseHeight = Number(artboard.dataset.baseHeight || 0) || 360;
+  artboard.style.width = `${Math.max(180, Math.round(baseWidth * nextScale))}px`;
+  artboard.style.height = `${Math.max(120, Math.round(baseHeight * nextScale))}px`;
+  container.dataset.mermaidScale = String(nextScale);
+  updateMermaidResetLabel(container, nextScale);
+}
+
+function showMermaidLoading(container, message = "正在渲染 Mermaid 图...") {
+  const canvas = mermaidCanvas(container);
+  if (!canvas) return;
+  canvas.innerHTML = `<div class="markdown-mermaid-loading">${escapeHtml(message)}</div>`;
+  updateMermaidResetLabel(container, 1);
+}
+
+function showMermaidError(container, sourceText, err) {
+  const canvas = mermaidCanvas(container);
+  if (canvas) {
+    const message = err && err.message ? err.message : String(err || "Mermaid render failed");
+    canvas.innerHTML = `<div class="markdown-mermaid-error">Mermaid 渲染失败<br>${escapeHtml(message)}</div>`;
+  }
+  const sourceDetails = container && container.querySelector(".markdown-mermaid-source-details");
+  if (sourceDetails) sourceDetails.open = true;
+  const previewSource = $("mermaidPreviewSource");
+  if (previewSource && mermaidPreviewOpen() && container === $("mermaidPreviewDialog")) {
+    previewSource.textContent = sourceText || "";
+  }
+}
+
+function isMermaidErrorSvgMarkup(svgMarkup) {
+  const text = String(svgMarkup || "");
+  return /class=["'][^"']*\berror-icon\b/.test(text)
+    || /class=["'][^"']*\berror-text\b/.test(text)
+    || /Syntax error in text/.test(text);
+}
+
+function mermaidRenderArtifactIds(renderId) {
+  const id = String(renderId || "").trim();
+  return id ? [id, `d${id}`, `i${id}`] : [];
+}
+
+function isOwnedMermaidRenderNode(node) {
+  return Boolean(node && node.closest && (
+    node.closest("[data-mermaid-block='true']")
+    || node.closest("#mermaidPreviewDialog")
+    || node.closest(".markdown-mermaid-artboard")
+  ));
+}
+
+function removeNodeIfExternalMermaidArtifact(node) {
+  if (!node || !node.remove || isOwnedMermaidRenderNode(node)) return false;
+  node.remove();
+  return true;
+}
+
+function cleanupMermaidRenderArtifacts(renderId) {
+  mermaidRenderArtifactIds(renderId).forEach((id) => {
+    removeNodeIfExternalMermaidArtifact(document.getElementById(id));
+  });
+}
+
+function cleanupExternalMermaidErrorArtifacts(root = document) {
+  const scope = root && root.querySelectorAll ? root : document;
+  scope.querySelectorAll("svg .error-icon, svg .error-text").forEach((node) => {
+    const svg = node.closest && node.closest("svg");
+    const container = svg && svg.parentElement && /^d?codex-mobile-mermaid-/.test(String(svg.parentElement.id || ""))
+      ? svg.parentElement
+      : svg;
+    removeNodeIfExternalMermaidArtifact(container);
+  });
+}
+
+function renderMermaidSvg(container, svgMarkup, options = {}) {
+  const canvas = mermaidCanvas(container);
+  if (!canvas) return;
+  if (isMermaidErrorSvgMarkup(svgMarkup)) throw new Error("Mermaid syntax error");
+  const artboard = document.createElement("div");
+  artboard.className = "markdown-mermaid-artboard";
+  artboard.innerHTML = String(svgMarkup || "");
+  const svg = artboard.querySelector("svg");
+  if (!svg) throw new Error("Mermaid SVG missing");
+  if (svg.querySelector(".error-icon, .error-text")) throw new Error("Mermaid syntax error");
+  const size = mermaidSvgSize(svg);
+  artboard.dataset.baseWidth = String(size.width);
+  artboard.dataset.baseHeight = String(size.height);
+  svg.removeAttribute("width");
+  svg.removeAttribute("height");
+  svg.setAttribute("preserveAspectRatio", "xMinYMin meet");
+  canvas.innerHTML = "";
+  canvas.appendChild(artboard);
+  applyMermaidScale(container, mermaidInitialScale(container, size.width));
+  if (options.sourceText) {
+    const previewSource = $("mermaidPreviewSource");
+    if (previewSource && container === $("mermaidPreviewDialog")) {
+      previewSource.textContent = options.sourceText;
+    }
+  }
+}
+
+function mermaidRenderCandidates(sourceText) {
+  const raw = String(sourceText || "");
+  const normalizer = window.CodexMarkdownRenderer && typeof window.CodexMarkdownRenderer.normalizeMermaidSourceForRender === "function"
+    ? window.CodexMarkdownRenderer.normalizeMermaidSourceForRender
+    : null;
+  const normalized = normalizer ? String(normalizer(raw) || "") : raw;
+  if (!normalized || normalized === raw) return [raw];
+  return [raw, normalized];
+}
+
+async function renderMermaidIntoContainer(container, sourceText, options = {}) {
+  if (!container || !String(sourceText || "").trim()) return;
+  showMermaidLoading(container, options.loadingMessage || "正在渲染 Mermaid 图...");
+  const mermaidApi = await ensureMermaidApi();
+  configureMermaidApi(mermaidApi);
+  const renderId = `codex-mobile-mermaid-${++state.mermaidRenderSeq}`;
+  let lastError = null;
+  const candidates = mermaidRenderCandidates(sourceText);
+  for (let index = 0; index < candidates.length; index += 1) {
+    const candidateRenderId = `${renderId}-${index}`;
+    try {
+      const result = await mermaidApi.render(candidateRenderId, candidates[index]);
+      cleanupMermaidRenderArtifacts(candidateRenderId);
+      cleanupExternalMermaidErrorArtifacts();
+      renderMermaidSvg(container, result && result.svg ? result.svg : "", { sourceText });
+      const canvas = mermaidCanvas(container);
+      if (canvas && result && typeof result.bindFunctions === "function") result.bindFunctions(canvas);
+      return;
+    } catch (err) {
+      cleanupMermaidRenderArtifacts(candidateRenderId);
+      cleanupExternalMermaidErrorArtifacts();
+      lastError = err;
+    }
+  }
+  throw lastError || new Error("Mermaid render failed");
+}
+
+function hydrateMermaidBlock(block) {
+  const sourceText = mermaidSourceFromContainer(block).trim();
+  if (!block || !sourceText) return;
+  const currentTheme = mermaidThemeName();
+  if (block.dataset.mermaidRendered === "1" && block.dataset.mermaidTheme === currentTheme) return;
+  renderMermaidIntoContainer(block, sourceText)
+    .then(() => {
+      if (!block.isConnected) return;
+      block.dataset.mermaidRendered = "1";
+      block.dataset.mermaidTheme = currentTheme;
+    })
+    .catch((err) => {
+      block.dataset.mermaidRendered = "error";
+      showMermaidError(block, sourceText, err);
+    });
+}
+
+function hydrateMermaidDiagrams(root = document) {
+  if (!root || typeof root.querySelectorAll !== "function") return;
+  root.querySelectorAll("[data-mermaid-block='true']").forEach((block) => hydrateMermaidBlock(block));
+}
+
+function rerenderVisibleMermaidDiagrams() {
+  document.querySelectorAll("[data-mermaid-block='true']").forEach((block) => {
+    block.dataset.mermaidRendered = "";
+    block.dataset.mermaidTheme = "";
+    hydrateMermaidBlock(block);
+  });
+  if (mermaidPreviewOpen()) {
+    const dialog = $("mermaidPreviewDialog");
+    renderMermaidIntoContainer(dialog, mermaidSourceFromContainer(dialog), { loadingMessage: "正在更新 Mermaid 图..." })
+      .catch((err) => showMermaidError(dialog, mermaidSourceFromContainer(dialog), err));
+  }
+}
+
+function installMermaidThemeObserver() {
+  if (state.mermaidThemeObserver || !window.MutationObserver) return;
+  const observer = new MutationObserver(() => {
+    if (state.mermaidTheme && state.mermaidTheme === mermaidThemeName()) return;
+    rerenderVisibleMermaidDiagrams();
+  });
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  state.mermaidThemeObserver = observer;
+}
+
+function mermaidActionContainer(button) {
+  return button.closest("[data-mermaid-block='true']") || button.closest("#mermaidPreviewDialog");
+}
+
+function resetMermaidScale(container) {
+  const canvas = mermaidCanvas(container);
+  const artboard = canvas && canvas.querySelector(".markdown-mermaid-artboard");
+  if (!artboard) return;
+  const baseWidth = Number(artboard.dataset.baseWidth || 0) || 640;
+  applyMermaidScale(container, mermaidInitialScale(container, baseWidth));
+}
+
+function openMermaidPreview(block) {
+  const dialog = $("mermaidPreviewDialog");
+  const sourceText = mermaidSourceFromContainer(block).trim();
+  if (!dialog || !sourceText) return;
+  dialog.dataset.mermaidSource = sourceText;
+  const previewSource = $("mermaidPreviewSource");
+  if (previewSource) previewSource.textContent = sourceText;
+  dialog.classList.remove("hidden");
+  publishPluginNavigationState({ force: true });
+  renderMermaidIntoContainer(dialog, sourceText, { loadingMessage: "正在渲染 Mermaid 图..." })
+    .catch((err) => showMermaidError(dialog, sourceText, err));
+}
+
+function closeMermaidPreview() {
+  const dialog = $("mermaidPreviewDialog");
+  if (!dialog) return;
+  dialog.classList.add("hidden");
+  dialog.dataset.mermaidSource = "";
+  const canvas = mermaidCanvas(dialog);
+  if (canvas) canvas.innerHTML = `<div class="markdown-mermaid-loading">正在渲染 Mermaid 图...</div>`;
+  const previewSource = $("mermaidPreviewSource");
+  if (previewSource) previewSource.textContent = "";
+  updateMermaidResetLabel(dialog, 1);
+  publishPluginNavigationState();
+}
+
+function handleMermaidAction(button) {
+  const action = String(button && button.dataset ? button.dataset.mermaidAction || "" : "");
+  const container = mermaidActionContainer(button);
+  if (!action || !container) return false;
+  if (action === "expand") {
+    openMermaidPreview(container);
+    return true;
+  }
+  if (action === "zoom-in") {
+    applyMermaidScale(container, mermaidCurrentScale(container) + MERMAID_ZOOM_STEP);
+    return true;
+  }
+  if (action === "zoom-out") {
+    applyMermaidScale(container, mermaidCurrentScale(container) - MERMAID_ZOOM_STEP);
+    return true;
+  }
+  if (action === "reset") {
+    resetMermaidScale(container);
+    return true;
+  }
+  return false;
+}
+
+function renderThreadTaskCardDraftMessage(value, item, turn) {
+  const text = String(value || "");
+  if (parseThreadTaskCardDraftText(value)) return "";
+  if (hasThreadTaskCardDraftTag(text)) return "";
+  return "";
+}
+
+function closeFilePreview() {
+  const dialog = $("filePreviewDialog");
+  if (!dialog) return;
+  state.filePreviewSwipe = null;
+  dialog.classList.add("hidden");
+  $("filePreviewBody").innerHTML = "";
+  $("filePreviewMeta").textContent = "";
+  $("filePreviewPath").textContent = "";
+  publishPluginNavigationState();
+}
+
+function filePreviewOpen() {
+  const dialog = $("filePreviewDialog");
+  return Boolean(dialog && !dialog.classList.contains("hidden"));
+}
+
+function beginFilePreviewSwipe(event) {
+  if (!filePreviewOpen()) return;
+  if (event.touches && event.touches.length > 1) return;
+  const touch = primaryTouch(event);
+  if (!touch) return;
+  event.stopPropagation();
+  state.filePreviewSwipe = {
+    startX: touch.clientX,
+    startY: touch.clientY,
+    currentX: touch.clientX,
+    currentY: touch.clientY,
+    moved: false,
+  };
+}
+
+function moveFilePreviewSwipe(event) {
+  const swipe = state.filePreviewSwipe;
+  if (!swipe) return;
+  event.stopPropagation();
+  const touch = primaryTouch(event);
+  if (!touch) return;
+  const dx = touch.clientX - swipe.startX;
+  const dy = touch.clientY - swipe.startY;
+  if (!swipe.moved) {
+    if (Math.abs(dx) < 10 && Math.abs(dy) < 12) return;
+    if (dx <= 0 || Math.abs(dy) > Math.abs(dx)) {
+      state.filePreviewSwipe = null;
+      return;
+    }
+  }
+  swipe.moved = true;
+  swipe.currentX = touch.clientX;
+  swipe.currentY = touch.clientY;
+  if (event.cancelable !== false) event.preventDefault();
+}
+
+function finishFilePreviewSwipe(event) {
+  const swipe = state.filePreviewSwipe;
+  state.filePreviewSwipe = null;
+  if (!swipe) return;
+  if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+  if (!swipe.moved) return;
+  const dx = Number(swipe.currentX || swipe.startX) - swipe.startX;
+  const dy = Number(swipe.currentY || swipe.startY) - swipe.startY;
+  if (dx >= FILE_PREVIEW_SWIPE_CLOSE_MIN_PX && Math.abs(dy) <= Math.abs(dx) * 0.85) closeFilePreview();
+}
+
+function cancelFilePreviewSwipe(event) {
+  state.filePreviewSwipe = null;
+  if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+}
+
+function filePreviewMetaText(file) {
+  const parts = [];
+  if (file && file.kind) parts.push(String(file.kind).toUpperCase());
+  if (file && file.contentType) parts.push(String(file.contentType).split(";")[0]);
+  if (file && Number.isFinite(Number(file.sizeBytes))) parts.push(`${Number(file.sizeBytes).toLocaleString()} bytes`);
+  if (file && file.truncated) parts.push(`已截断到 ${Number(file.maxBytes || 0).toLocaleString()} bytes`);
+  return parts.join(" · ");
+}
+
+function filePreviewContentUrl(file) {
+  if (file && file.contentUrl) return authenticatedApiContentUrl(file.contentUrl);
+  if (!file || !file.path) return "";
+  return localFilePreviewContentUrl(file.path);
+}
+
+function authenticatedApiContentUrl(value) {
+  const raw = String(value || "");
+  if (!raw || !state.key) return raw;
+  try {
+    const origin = typeof window !== "undefined" && window.location && window.location.origin
+      ? window.location.origin
+      : "http://127.0.0.1";
+    const parsed = new URL(raw, origin);
+    if (parsed.origin === origin && parsed.pathname.startsWith("/api/")) {
+      parsed.searchParams.set("key", state.key);
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
+  } catch (_) {}
+  return raw;
+}
+
+function localFilePreviewContentUrl(filePath) {
+  if (!filePath) return "";
+  const params = new URLSearchParams({
+    threadId: state.currentThreadId || "",
+    path: String(filePath),
+  });
+  if (state.key) params.set("key", state.key);
+  return `/api/files/preview/content?${params.toString()}`;
+}
+
+function renderJsonPreview(content) {
+  try {
+    return `<pre class="file-preview-text"><code>${escapeHtml(JSON.stringify(JSON.parse(content), null, 2))}</code></pre>`;
+  } catch (_) {
+    return `<pre class="file-preview-text"><code>${escapeHtml(content)}</code></pre>`;
+  }
+}
+
+function parseCsvPreviewRows(content) {
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let quoted = false;
+  const source = String(content || "");
+  for (let index = 0; index < source.length; index += 1) {
+    const ch = source[index];
+    const next = source[index + 1];
+    if (ch === '"' && quoted && next === '"') {
+      cell += '"';
+      index += 1;
+    } else if (ch === '"') {
+      quoted = !quoted;
+    } else if (ch === "," && !quoted) {
+      row.push(cell);
+      cell = "";
+    } else if ((ch === "\n" || ch === "\r") && !quoted) {
+      if (ch === "\r" && next === "\n") index += 1;
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = "";
+      if (rows.length >= 50) break;
+    } else {
+      cell += ch;
+    }
+  }
+  if (rows.length < 50 && (cell || row.length)) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows.filter((entry) => entry.some((cellValue) => String(cellValue || "").trim()));
+}
+
+function renderCsvPreview(content) {
+  const rows = parseCsvPreviewRows(content);
+  if (!rows.length) return `<pre class="file-preview-text"><code>${escapeHtml(content)}</code></pre>`;
+  const head = rows[0];
+  const bodyRows = rows.slice(1);
+  const headHtml = head.map((cell) => `<th>${escapeHtml(cell)}</th>`).join("");
+  const bodyHtml = bodyRows.map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join("")}</tr>`).join("");
+  return `<div class="file-preview-table-wrap"><table class="file-preview-table"><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></div>`;
+}
+
+function renderFilePreviewContent(file) {
+  const content = String((file && file.content) || "");
+  if (file && file.kind === "markdown") return renderMarkdown(content, { orderedListMode: "source" });
+  if (file && file.kind === "image") {
+    const src = filePreviewContentUrl(file);
+    return `<div class="file-preview-media"><img class="file-preview-image" src="${escapeHtml(src)}" alt="${escapeHtml(file.fileName || "image preview")}"></div>`;
+  }
+  if (file && file.kind === "pdf") {
+    const src = filePreviewContentUrl(file);
+    return `<div class="file-preview-pdf"><iframe src="${escapeHtml(src)}" title="${escapeHtml(file.fileName || "PDF preview")}"></iframe><a href="${escapeHtml(src)}" target="_blank" rel="noreferrer">打开 PDF 预览</a></div>`;
+  }
+  if (file && file.kind === "json") return renderJsonPreview(content);
+  if (file && file.kind === "csv") return renderCsvPreview(content);
+  return `<pre class="file-preview-text"><code>${escapeHtml(content)}</code></pre>`;
+}
+
+function imageViewPath(item) {
+  return String((item && (
+    item.path
+    || item.filePath
+    || item.file_path
+    || item.imagePath
+    || item.image_path
+    || item.savedPath
+    || item.saved_path
+    || item.sourcePath
+    || item.source_path
+    || item.arguments && (item.arguments.path || item.arguments.filePath || item.arguments.imagePath || item.arguments.savedPath)
+    || item.result && (item.result.path || item.result.filePath || item.result.imagePath || item.result.savedPath)
+  )) || "");
+}
+
+function imageViewUrl(item) {
+  const raw = item && (
+    item.url
+    || item.imageUrl
+    || item.image_url
+    || item.arguments && (item.arguments.url || item.arguments.imageUrl || item.arguments.image_url)
+    || item.result && (item.result.url || item.result.imageUrl || item.result.image_url)
+  );
+  const value = raw && typeof raw === "object" ? raw.url || raw.uri || raw.href : raw;
+  return String(value || "");
+}
+
+function imageViewContentUrl(item) {
+  return String((item && (
+    item.contentUrl
+    || item.content_url
+    || item.result && (item.result.contentUrl || item.result.content_url)
+  )) || "");
+}
+
+function renderImageView(item) {
+  const filePath = imageViewPath(item);
+  const contentUrl = imageViewContentUrl(item);
+  const url = imageViewUrl(item);
+  const src = contentUrl ? authenticatedApiContentUrl(contentUrl) : (filePath ? imageContentUrlForPath(filePath) : url);
+  const label = shortPath(filePath || item.label || item.fileName || item.file_name || item.caption || url || item.id || "image");
+  if (!src) return renderStructuredBlock(item, "Image");
+  return `<figure class="image-view">
+    <img src="${escapeHtml(src)}" alt="${escapeHtml(label)}" loading="lazy">
+    ${label ? `<figcaption>${escapeHtml(label)}</figcaption>` : ""}
+  </figure>`;
+}
+
+function handleConversationImageError(event) {
+  const image = event && event.target && event.target.closest ? event.target.closest("img") : null;
+  markFailedAppImage(image);
+  if (typeof probeFailedAuthenticatedImage === "function") probeFailedAuthenticatedImage(image);
+}
+
+function failedAppImageContainer(image) {
+  return image && image.closest
+    ? image.closest(".input-image, .image-view, .markdown-image, .attachment-chip, .file-preview-media, figure")
+    : null;
+}
+
+function markFailedAppImage(image) {
+  if (!image) return false;
+  const container = failedAppImageContainer(image);
+  if (container) container.classList.add("image-load-failed");
+  else if (image.classList) image.classList.add("image-load-failed");
+  image.setAttribute("aria-hidden", "true");
+  return true;
+}
+
+function protectedGeneratedImageSrc(value) {
+  const raw = String(value || "");
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw, window.location.origin);
+    if (parsed.origin === window.location.origin && (
+      parsed.pathname === "/api/generated-images/file"
+      || parsed.pathname === "/api/uploads/file"
+      || parsed.pathname === "/api/files/preview/content"
+    )) {
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
+  } catch (_) {}
+  return "";
+}
+
+function probeFailedAuthenticatedImage(image) {
+  const src = protectedGeneratedImageSrc(image && (image.currentSrc || image.src || image.getAttribute("src")));
+  if (!src || !isHermesEmbedMode() || state.imageAuthRefreshRequested) return;
+  const headers = state.key ? { "X-Codex-Mobile-Key": state.key } : {};
+  fetch(src, {
+    method: "GET",
+    headers,
+    credentials: "same-origin",
+    cache: "no-store",
+  }).then((response) => {
+    if (!response || !(response.status === 401 || response.status === 403)) return;
+    state.imageAuthRefreshRequested = true;
+    requestHermesPluginRefresh("auth_state_changed", { force: true });
+  }).catch(() => {});
+}
+
+function scanFailedAppImages(root) {
+  if (!root || !root.querySelectorAll) return 0;
+  let marked = 0;
+  root.querySelectorAll("img").forEach((image) => {
+    if (image.complete && image.naturalWidth === 0 && markFailedAppImage(image)) marked += 1;
+  });
+  return marked;
+}
+
+function scheduleFailedAppImageScan(root, delays = [0, 180, 700]) {
+  if (!root) return;
+  delays.forEach((delay) => {
+    window.setTimeout(() => scanFailedAppImages(root), delay);
+  });
+}
+
+function scheduleVisibleImageFailureScan(delays = [0, 180, 700]) {
+  scheduleFailedAppImageScan($("conversation"), delays);
+  scheduleFailedAppImageScan($("attachmentList"), delays);
+}
+
+function showFilePreviewLoading(label, filePath) {
+  const dialog = $("filePreviewDialog");
+  if (!dialog) return;
+  $("filePreviewTitle").textContent = label || "文件预览";
+  $("filePreviewPath").textContent = filePath || "";
+  $("filePreviewMeta").textContent = "";
+  $("filePreviewBody").textContent = "正在加载文件...";
+  const copyButton = $("filePreviewCopyPath");
+  if (copyButton) {
+    copyButton.dataset.copyKey = rememberCopyText(filePath || "");
+    copyButton.textContent = "复制路径";
+  }
+  dialog.classList.remove("hidden");
+  publishPluginNavigationState({ force: true });
+}
+
+async function openLocalFilePreview(link) {
+  const filePath = link && link.dataset ? link.dataset.localFilePath || "" : "";
+  if (!filePath) return;
+  const label = (link && link.dataset && link.dataset.localFileLabel) || (link && link.textContent ? link.textContent.replace(/预览文件\s*$/, "").trim() : "") || "文件预览";
+  showFilePreviewLoading(label, filePath);
+  try {
+    const file = await api(`/api/files/preview?threadId=${encodeURIComponent(state.currentThreadId || "")}&path=${encodeURIComponent(filePath)}`, {
+      timeoutMs: 15000,
+    });
+    $("filePreviewTitle").textContent = file.fileName || label;
+    $("filePreviewPath").textContent = file.relativePath || file.path || filePath;
+    $("filePreviewMeta").textContent = filePreviewMetaText(file);
+    $("filePreviewBody").innerHTML = renderFilePreviewContent(file);
+    hydrateGitHubLinkCards($("filePreviewBody"));
+    hydrateMermaidDiagrams($("filePreviewBody"));
+    const copyButton = $("filePreviewCopyPath");
+    if (copyButton) copyButton.dataset.copyKey = rememberCopyText(file.path || filePath);
+  } catch (err) {
+    $("filePreviewMeta").textContent = "";
+    $("filePreviewBody").innerHTML = `<div class="file-preview-error">${escapeHtml(err && err.message ? err.message : String(err))}</div>`;
+  }
 }
 
 function nestedStringValue(value, keys, depth = 0, seen = new Set()) {
@@ -5454,18 +10776,246 @@ function renderCollabAgentToolCall(item) {
   </div>`;
 }
 
+function formatTokenCount(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number.toLocaleString() : "--";
+}
+
+function formatCompactTokenCount(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "--";
+  const absolute = Math.abs(number);
+  if (absolute >= 1000000) {
+    const value = number / 1000000;
+    const scaledAbsolute = absolute / 1000000;
+    return `${scaledAbsolute >= 10 ? value.toFixed(1) : value.toFixed(2)}M`;
+  }
+  if (absolute >= 1000) {
+    const value = number / 1000;
+    const scaledAbsolute = absolute / 1000;
+    return `${scaledAbsolute >= 100 ? Math.round(value) : value.toFixed(1)}K`;
+  }
+  return `${Math.round(number)}`;
+}
+
+function displayInputTokensExcludingCached(usage) {
+  const input = Number(usage && usage.inputTokens);
+  if (!Number.isFinite(input)) return usage && usage.inputTokens;
+  const cached = Number(usage && usage.cachedInputTokens);
+  if (!Number.isFinite(cached)) return input;
+  return Math.max(0, input - cached);
+}
+
+function formatUsagePercent(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "--";
+  if (number < 10) return `${number.toFixed(1)}%`;
+  return `${Math.round(number)}%`;
+}
+
+function tokenUsageSummaryText(usage) {
+  const value = usage && typeof usage === "object" ? usage : {};
+  const parts = [
+    `in ${formatCompactTokenCount(value.inputTokens)}`,
+    `out ${formatCompactTokenCount(value.outputTokens)}`,
+    `total ${formatCompactTokenCount(value.totalTokens)}`,
+    value.cachedInputTokens !== undefined ? `cached ${formatCompactTokenCount(value.cachedInputTokens)} in input` : "",
+    value.reasoningOutputTokens !== undefined ? `reasoning ${formatCompactTokenCount(value.reasoningOutputTokens)} in output` : "",
+  ].filter(Boolean);
+  return parts.join(" / ");
+}
+
+function tokenUsageAdditiveDetail(usage) {
+  const value = usage && typeof usage === "object" ? usage : {};
+  const parts = [
+    `input ${formatCompactTokenCount(value.inputTokens)}`,
+    `output ${formatCompactTokenCount(value.outputTokens)}`,
+  ].filter((part) => !part.endsWith(" --"));
+  return parts.join(" + ");
+}
+
+function tokenUsageIncludedDetail(usage) {
+  const value = usage && typeof usage === "object" ? usage : {};
+  return [
+    value.cachedInputTokens !== undefined ? `cached ${formatCompactTokenCount(value.cachedInputTokens)} in input` : "",
+    value.reasoningOutputTokens !== undefined ? `reasoning ${formatCompactTokenCount(value.reasoningOutputTokens)} in output` : "",
+  ].filter(Boolean).join(" / ");
+}
+
+function contextRiskLabel(level) {
+  const map = {
+    normal: "normal",
+    warn: "watch",
+    high: "high",
+    critical: "critical",
+    unknown: "unknown",
+  };
+  return map[level] || "unknown";
+}
+
+function renderUsageMetric(label, value, detail = "") {
+  return `<div class="turn-usage-metric">
+    <span>${escapeHtml(label)}</span>
+    <strong>${escapeHtml(value)}</strong>
+    ${detail ? `<small>${escapeHtml(detail)}</small>` : ""}
+  </div>`;
+}
+
+function renderUsageBarPill(kind, label, value) {
+  return `<span class="turn-usage-pill ${escapeHtml(kind)}">
+    <span class="turn-usage-pill-dot"></span>
+    <span>${escapeHtml([value, label].filter(Boolean).join(" "))}</span>
+  </span>`;
+}
+
+function renderUsageTokenCell(kind, label, value, detail = "") {
+  return `<div class="turn-usage-token-cell">
+    <span><span class="turn-usage-token-dot ${escapeHtml(kind)}"></span>${escapeHtml(label)}</span>
+    <strong>${escapeHtml(value)}</strong>
+    ${detail ? `<small>${escapeHtml(detail)}</small>` : ""}
+  </div>`;
+}
+
+function renderUsageProgress(percent, label) {
+  const value = clampPercent(percent);
+  return `<div class="turn-usage-progress" style="--usage-progress:${value.toFixed(2)}%">
+    <div class="turn-usage-progress-track"><span></span></div>
+    <small>${escapeHtml(label)}</small>
+  </div>`;
+}
+
+function renderUsageCompactMetric(label, value, detail = "", extraClass = "") {
+  const className = ["turn-usage-compact-metric", extraClass].filter(Boolean).join(" ");
+  return `<div class="${escapeHtml(className)}">
+    <span>${escapeHtml(label)}</span>
+    <strong>${escapeHtml(value)}</strong>
+    ${detail ? `<small>${escapeHtml(detail)}</small>` : ""}
+  </div>`;
+}
+
+function renderTurnUsageSummary(item) {
+  const summary = item && item.mobileUsageSummary && typeof item.mobileUsageSummary === "object"
+    ? item.mobileUsageSummary
+    : {};
+  const contextTokens = Number(summary.contextWindowUsedTokens);
+  const contextWindow = Number(summary.modelContextWindow);
+  const contextDetail = Number.isFinite(contextTokens) && Number.isFinite(contextWindow) && contextWindow > 0
+    ? `${formatCompactTokenCount(contextTokens)} / ${formatCompactTokenCount(contextWindow)}`
+    : "";
+  const totalTokenUsage = summary.totalTokenUsage || {};
+  const totalUsageDetail = [
+    tokenUsageAdditiveDetail(totalTokenUsage),
+    tokenUsageIncludedDetail(totalTokenUsage),
+  ].filter(Boolean).join(" / ");
+  const rolloutSize = Number(summary.rolloutSizeBytes);
+  const rolloutThreshold = Number(summary.rolloutWarningThresholdBytes);
+  const projectContextSize = Number(summary.projectContextSizeBytes);
+  const handoffSize = Number(summary.handoffSizeBytes);
+  const pairSize = Number(summary.workspaceContextPairSizeBytes);
+  const fileThreshold = Number(summary.workspaceContextFileThresholdBytes);
+  const handoffThreshold = Number(summary.workspaceHandoffPromptThresholdBytes || summary.workspaceContextFileThresholdBytes);
+  const pairThreshold = Number(summary.workspaceContextPairThresholdBytes);
+  const contextRisk = (Number.isFinite(pairSize) && Number.isFinite(pairThreshold) && pairThreshold > 0 && pairSize >= pairThreshold)
+    || (Number.isFinite(projectContextSize) && Number.isFinite(fileThreshold) && fileThreshold > 0 && projectContextSize >= fileThreshold)
+    || (Number.isFinite(handoffSize) && Number.isFinite(handoffThreshold) && handoffThreshold > 0 && handoffSize >= handoffThreshold);
+  const rolloutRisk = Boolean(summary.rolloutOverWarningThreshold)
+    || (Number.isFinite(rolloutSize) && Number.isFinite(rolloutThreshold) && rolloutThreshold > 0 && rolloutSize >= rolloutThreshold);
+  const contextDetailFiles = [];
+  if (Number.isFinite(pairSize) && pairSize > 0) contextDetailFiles.push(`pair ${formatFileSize(pairSize)}`);
+  if (Number.isFinite(fileThreshold) && fileThreshold > 0) contextDetailFiles.push(`warn ${formatFileSize(fileThreshold)}`);
+  const handoffDetail = Number.isFinite(handoffThreshold) && handoffThreshold > 0
+    ? `warn ${formatFileSize(handoffThreshold)}`
+    : "";
+  const compactButton = (contextRisk || rolloutRisk)
+    ? `<button class="turn-usage-new-thread" type="button" data-new-thread-from-current>压缩续接</button>`
+    : "";
+  const risk = contextRiskLabel(summary.contextRiskLevel || "unknown");
+  const contextPercent = clampPercent(summary.contextWindowUsedPercent);
+  const ringOffset = (100 - contextPercent).toFixed(2);
+  const lastTurnUsage = summary.lastTokenUsage || {};
+  const lastInputDetail = lastTurnUsage.cachedInputTokens !== undefined
+    ? `cached ${formatCompactTokenCount(lastTurnUsage.cachedInputTokens)} included`
+    : "";
+  const lastOutputDetail = lastTurnUsage.reasoningOutputTokens !== undefined
+    ? `reasoning ${formatCompactTokenCount(lastTurnUsage.reasoningOutputTokens)} included`
+    : "";
+  const projectContextMetric = renderUsageCompactMetric(
+    "project ctx file",
+    Number.isFinite(projectContextSize) && projectContextSize > 0 ? formatFileSize(projectContextSize) : "--",
+    contextDetailFiles.join(" | "),
+  );
+  const handoffMetric = renderUsageCompactMetric(
+    "handoff file",
+    Number.isFinite(handoffSize) && handoffSize > 0 ? formatFileSize(handoffSize) : "--",
+    handoffDetail,
+  );
+  const rolloutPercent = Number.isFinite(rolloutSize) && Number.isFinite(rolloutThreshold) && rolloutThreshold > 0
+    ? clampPercent((rolloutSize / rolloutThreshold) * 100)
+    : 0;
+  return `<details class="turn-usage-summary risk-${escapeHtml(risk)}">
+    <summary class="turn-usage-bar">
+      <span class="turn-usage-pills">
+        ${renderUsageBarPill(risk === "normal" || risk === "unknown" ? "context" : "warn", "ctx", formatUsagePercent(summary.contextWindowUsedPercent))}
+        ${renderUsageBarPill("thread", "thr", formatCompactTokenCount(totalTokenUsage.totalTokens))}
+        ${renderUsageBarPill("rollout", "", Number.isFinite(rolloutSize) ? formatFileSize(rolloutSize) : "--")}
+        ${renderUsageBarPill(`status status-${risk}`, "", risk)}
+      </span>
+    </summary>
+    <div class="turn-usage-expanded">
+      <div class="turn-usage-top-grid">
+        <div class="turn-usage-context-card">
+          <div class="turn-usage-ring" style="--usage-ring-offset:${ringOffset}">
+            <svg viewBox="0 0 72 72" aria-hidden="true">
+              <circle class="turn-usage-ring-bg" cx="36" cy="36" r="28" pathLength="100"></circle>
+              <circle class="turn-usage-ring-fill" cx="36" cy="36" r="28" pathLength="100"></circle>
+            </svg>
+            <div>
+              <strong>${escapeHtml(formatUsagePercent(summary.contextWindowUsedPercent))}</strong>
+            </div>
+          </div>
+          <div>
+            <span>Context Window</span>
+            <strong>${escapeHtml(formatCompactTokenCount(contextTokens))}</strong>
+            <small>${contextDetail ? escapeHtml(contextDetail) : "window usage unavailable"}</small>
+          </div>
+        </div>
+        <div class="turn-usage-rollout-card">
+          <div>
+            <span>Rollout</span>
+            <strong>${escapeHtml(Number.isFinite(rolloutSize) ? formatFileSize(rolloutSize) : "--")}</strong>
+          </div>
+          ${renderUsageProgress(rolloutPercent, Number.isFinite(rolloutThreshold) && rolloutThreshold > 0 ? `of ${formatFileSize(rolloutThreshold)}` : "threshold unavailable")}
+        </div>
+      </div>
+      <div class="turn-usage-token-grid">
+        ${renderUsageTokenCell("input", "Input", formatCompactTokenCount(lastTurnUsage.inputTokens), lastInputDetail)}
+        ${renderUsageTokenCell("output", "Output", formatCompactTokenCount(lastTurnUsage.outputTokens), lastOutputDetail)}
+      </div>
+      <div class="turn-usage-grid">
+        ${renderUsageCompactMetric("thread total", formatCompactTokenCount(totalTokenUsage.totalTokens), totalUsageDetail, "is-thread-total")}
+        ${projectContextMetric}
+        ${handoffMetric}
+      </div>
+      ${compactButton ? `<div class="turn-usage-actions">${compactButton}</div>` : ""}
+    </div>
+  </details>`;
+}
+
 function renderItemBody(item, turn = null) {
   if (isContextCompactionItem(item)) return escapeHtml(contextCompactionNotice(item, turn));
+  if (item.type === "turnUsageSummary") return renderTurnUsageSummary(item);
   if (item.type === "userMessage") return renderInputContent(item.content);
   if (item.type === "agentMessage") {
-    return isLiveTurn(turn) ? escapeHtml(item.text || "") : renderMarkdown(item.text || "");
+    return renderThreadTaskCardDraftMessage(item.text || "", item, turn) || renderMarkdownWithAttachmentSummary(item.text || "");
   }
   if (item.type === "reasoning") {
     const summary = (item.summary || []).join("\n");
     const content = (item.content || []).join("\n");
     return escapeHtml([summary, content].filter(Boolean).join("\n\n"));
   }
-  if (item.type === "plan") return renderMarkdown(item.text || "");
+  if (item.type === "plan") return renderThreadTaskCardDraftMessage(item.text || "", item, turn) || renderMarkdownWithAttachmentSummary(item.text || "");
+  if (item.type === "imageView") return renderImageView(item);
+  if (item.type === "imageGeneration") return renderImageView(item);
   if (item.type === "commandExecution") {
     return `<div class="mono">${escapeHtml(item.command || "")}</div>${renderOutputBlock(item.aggregatedOutput, item)}`;
   }
@@ -5490,12 +11040,13 @@ function renderOutputBlock(output, item = {}) {
   }
   if (!output) return "";
   const outputText = String(output);
+  const markdownPreview = commandOutputMarkdownPreview(outputText, item);
   const total = item.outputTotalChars || String(output).length;
   const truncated = item.outputTruncated || total > outputText.length;
   const summary = truncated
     ? `Output preview: ${total.toLocaleString()} chars total, showing latest ${outputText.length.toLocaleString()}`
     : `Output: ${outputText.length.toLocaleString()} chars`;
-  return `<details class="output-details">
+  return `${markdownPreview ? `<div class="command-output-markdown-preview">${renderMarkdown(markdownPreview, { orderedListMode: "source" })}</div>` : ""}<details class="output-details">
     <summary><span>${escapeHtml(summary)}</span>${copyButtonHtml(rememberCopyText(outputText), "复制", "output-copy-button")}</summary>
     <pre>${escapeHtml(outputText)}</pre>
   </details>`;
@@ -5530,6 +11081,24 @@ function ensureTurn(turnId) {
   return turn;
 }
 
+function turnHasOperationalItems(turn) {
+  const items = Array.isArray(turn && turn.items) ? turn.items : [];
+  return items.some((item) => isOperationalItem(item));
+}
+
+function shouldDeferLiveFinalReceipt(turn, itemType) {
+  return Boolean(
+    itemType === "agentMessage"
+    && isLatestTurn(turn)
+    && isLiveTurn(turn)
+    && turnHasOperationalItems(turn)
+  );
+}
+
+function shouldRenderAfterUpsert(turn, item) {
+  return !shouldDeferLiveFinalReceipt(turn, item && item.type);
+}
+
 function upsertItem(turnId, item) {
   const turn = ensureTurn(turnId);
   if (!turn || !item || !item.id) return;
@@ -5540,30 +11109,23 @@ function upsertItem(turnId, item) {
   }
   turn.items = turn.items || [];
   if (item.type === "userMessage") {
-    const matchingExisting = turn.items.find((existing) => existing
+    const matchingExistingIndex = turn.items.findIndex((existing) => existing
       && existing.id !== item.id
       && existing.type === "userMessage"
-      && userMessagesLikelySame(existing, item));
-    if (matchingExisting && userMessageSpecificity(matchingExisting) >= userMessageSpecificity(item)) return;
-    turn.items = turn.items.filter((existing) => existing.id === item.id
-      || existing.type !== "userMessage"
-      || !userMessagesLikelySame(existing, item));
+      && userMessagesCanShadow(existing, item));
+    if (matchingExistingIndex >= 0) {
+      const mergedUserMessage = mergeLikelySameUserMessage(turn.items[matchingExistingIndex], item);
+      turn.items[matchingExistingIndex] = mergedUserMessage;
+      normalizeThreadVisibleUserMessages(state.currentThread);
+      if (shouldRenderAfterUpsert(turn, mergedUserMessage)) scheduleRenderCurrentThread();
+      return;
+    }
   }
   if (item.type === "agentMessage" || item.type === "plan") {
     turn.items = turn.items.filter((existing) => existing.id === item.id || !visibleTextItemsLikelySame(existing, item));
   }
-  if (isOperationalItem(item)) {
-    turn.items.forEach((existing, existingIndex) => {
-      if (isOperationalItem(existing) && existing.id !== item.id) {
-        if (hasVisibleNonOperationAfterIndex(turn, existingIndex)) {
-          rememberLeavingOperation(turn, existing, existingIndex, {
-            keepUntilOutOfView: true,
-            onlyIfInViewport: true,
-          });
-        }
-      }
-    });
-    turn.items = turn.items.filter((existing) => !isOperationalItem(existing) || existing.id === item.id);
+  if (isTurnUsageSummaryItem(item)) {
+    turn.items = turn.items.filter((existing) => existing.id === item.id || !isTurnUsageSummaryItem(existing));
   }
   const index = turn.items.findIndex((x) => x.id === item.id);
   if (index >= 0 && !item.startedAtMs && turn.items[index].startedAtMs) item.startedAtMs = turn.items[index].startedAtMs;
@@ -5571,8 +11133,8 @@ function upsertItem(turnId, item) {
   if (isOperationalItem(item) && isCompletedStatus(item.status) && !item.completedAtMs) item.completedAtMs = Date.now();
   if (index >= 0) turn.items[index] = mergeItemPreservingVisibleFields(turn.items[index], item);
   else turn.items.push(item);
-  turn.items = removeShadowedMuxUserMessages(turn.items);
-  scheduleRenderCurrentThread();
+  normalizeThreadVisibleUserMessages(state.currentThread);
+  if (shouldRenderAfterUpsert(turn, item)) scheduleRenderCurrentThread();
 }
 
 function removeItem(turnId, itemId) {
@@ -5600,7 +11162,16 @@ function ensureTimerItem(turnId, itemId, itemType) {
   scheduleRenderCurrentThread();
 }
 
-function appendToItem(turnId, itemId, itemType, field, delta, index = 0) {
+function shouldRenderAfterAppend(turn, itemType, field, previousValue, nextValue, options = {}) {
+  if (options.render === false) return false;
+  if (options.render === "defer-final-receipt" && shouldDeferLiveFinalReceipt(turn, itemType)) return false;
+  if (options.render !== "defer-final-receipt") return true;
+  if (itemType !== "agentMessage" || field !== "text") return true;
+  if (!isLatestTurn(turn) || !isLiveTurn(turn)) return true;
+  return true;
+}
+
+function appendToItem(turnId, itemId, itemType, field, delta, index = 0, options = {}) {
   const turn = ensureTurn(turnId);
   if (!turn) return;
   if (itemType === "reasoning") {
@@ -5611,18 +11182,24 @@ function appendToItem(turnId, itemId, itemType, field, delta, index = 0) {
   markActivity(activityLabelForItem({ type: itemType }));
   let item = (turn.items || []).find((x) => x.id === itemId);
   if (!item) {
-    item = { id: itemId, type: itemType };
-    if (itemType === "reasoning") item.startedAtMs = Date.now();
+    item = { id: itemId, type: itemType, startedAtMs: Date.now() };
     turn.items.push(item);
   }
+  if (!item.startedAtMs) item.startedAtMs = Date.now();
+  const previousValue = Array.isArray(item[field]) ? item[field][index] : item[field];
+  let nextValue = previousValue;
   if (field === "aggregatedOutput") {
     appendCommandOutput(item, delta);
+    nextValue = item[field];
   } else if (Array.isArray(item[field])) {
     item[field][index] = (item[field][index] || "") + delta;
+    nextValue = item[field][index];
   } else {
     item[field] = compactLiveText((item[field] || "") + delta);
+    nextValue = item[field];
   }
-  scheduleRenderCurrentThread();
+  sustainSubmittedMessageBottomFollow(turn, itemType, field);
+  if (shouldRenderAfterAppend(turn, itemType, field, previousValue, nextValue, options)) scheduleRenderCurrentThread();
 }
 
 function scheduleRenderCurrentThread() {
@@ -5695,10 +11272,32 @@ function resolveServerRequest(payload) {
   scheduleApprovalRemoval(requestId);
 }
 
+function updateThreadGoalState(threadId, goal) {
+  const id = String(threadId || goal && goal.threadId || "").trim();
+  if (!id) return;
+  const normalizedGoal = goal ? normalizeThreadGoal(goal, id) : null;
+  const thread = state.threads.find((entry) => String(entry && entry.id || "") === id);
+  if (thread) {
+    if (normalizedGoal) thread.goal = normalizedGoal;
+    else delete thread.goal;
+  }
+  if (state.currentThread && String(state.currentThread.id || "") === id) {
+    if (normalizedGoal) state.currentThread.goal = normalizedGoal;
+    else delete state.currentThread.goal;
+    scheduleRenderCurrentThread();
+  }
+  if (state.goalDialogThreadId && state.goalDialogThreadId === id) {
+    updateThreadGoalDialogState(normalizedGoal);
+  }
+  scheduleRenderThreads();
+}
+
 function applyNotification(method, params) {
   if (!params) return;
   if (method === "account/rateLimits/updated") {
-    rememberRateLimits(params.rateLimits || null, null);
+    // Rate-limit notifications do not carry a thread/workspace/profile source.
+    // Use status/public-config snapshots from the active Mobile Web chain
+    // instead of letting unrelated workspace events overwrite the composer UI.
     return;
   }
   if (shouldThrottleThreadNotification(method, params)) return;
@@ -5749,6 +11348,14 @@ function applyNotification(method, params) {
     scheduleRenderThreads();
     return;
   }
+  if (method === "thread/goal/updated") {
+    updateThreadGoalState(params.threadId, params.goal);
+    return;
+  }
+  if (method === "thread/goal/cleared") {
+    updateThreadGoalState(params.threadId, null);
+    return;
+  }
   if (method === "thread/archived") {
     state.threads = state.threads.filter((thread) => thread.id !== params.threadId);
     if (state.currentThread && state.currentThread.id === params.threadId) {
@@ -5767,7 +11374,14 @@ function applyNotification(method, params) {
   }
   if (!state.currentThread || params.threadId !== state.currentThread.id) return;
   if (method === "turn/started") {
+    const runningStatus = { type: "active" };
     state.activeTurnId = params.turn.id;
+    updateThreadStatusHints(params.threadId, state.currentThread.status, runningStatus, {
+      thread: state.currentThread,
+      threadName: threadDisplayName(state.currentThread),
+      notify: false,
+    });
+    updateThreadListStatus(params.threadId, runningStatus);
     clearRecentCompletedReplyAnchor();
     clearConversationAutoScrollHold();
     markActivity("开始");
@@ -5775,23 +11389,35 @@ function applyNotification(method, params) {
     updateComposerControls();
     ensureTurn(params.turn.id);
     renderCurrentThread();
+    scheduleRenderThreads();
     scheduleCurrentThreadRefresh(500);
     scheduleLivePollIfNeeded(1200);
     return;
   }
   if (method === "turn/completed") {
+    const completedStatus = (params.turn && params.turn.status) || { type: "completed" };
     const turn = ensureTurn(params.turn.id);
     Object.assign(turn, mergeTurnPreservingVisibleItems(turn, params.turn));
-    removeOperationalItemsFromTurn(turn);
     rememberRecentCompletedTurnReply(params.turn.id);
     const completedPendingSteer = isPendingSteerForTurn(params.turn.id);
+    updateThreadStatusHints(params.threadId, state.currentThread.status, completedStatus, {
+      thread: state.currentThread,
+      threadName: threadDisplayName(state.currentThread),
+      notify: true,
+    });
+    updateThreadListStatus(params.threadId, completedStatus);
     state.activeTurnId = "";
     markActivity("完成");
     if (completedPendingSteer) setSteerFeedback("completed", { turnId: String(params.turn.id) });
     $("interruptTurn").disabled = true;
     updateComposerControls();
-    renderCurrentThread();
-    scheduleCurrentThreadRefresh(700);
+    renderCurrentThread({ stickToBottom: true });
+    scheduleRenderThreads();
+    schedulePostCompletionThreadRefreshes(params.threadId, [700, 2400]);
+    setTimeout(() => {
+      if (state.currentThreadId === params.threadId) loadSideChat(params.threadId, { silent: true }).catch(showError);
+    }, 900);
+    scheduleUsageBackfillRefresh(1400);
     scheduleLivePollIfNeeded(1400);
     return;
   }
@@ -5803,7 +11429,7 @@ function applyNotification(method, params) {
   }
   if (method === "item/agentMessage/delta") {
     markActivity("输出");
-    appendToItem(params.turnId, params.itemId, "agentMessage", "text", params.delta || "");
+    appendToItem(params.turnId, params.itemId, "agentMessage", "text", params.delta || "", 0, { render: "defer-final-receipt" });
     markSteerAppliedIfNeeded(params.turnId, { type: "agentMessage" });
     return;
   }
@@ -5826,6 +11452,81 @@ function applyNotification(method, params) {
   }
 }
 
+function resetEventFallbackState() {
+  clearTimeout(state.eventRetryTimer);
+  clearTimeout(state.eventFallbackPollTimer);
+  state.eventRetryTimer = null;
+  state.eventFallbackPollTimer = null;
+  state.eventReconnectFailures = 0;
+  state.eventReconnectDelayMs = 5000;
+  state.eventFallbackMode = false;
+}
+
+function scheduleEventReconnectRetry() {
+  clearTimeout(state.eventRetryTimer);
+  if (!state.key || !state.events || state.events.readyState === EventSource.OPEN) return;
+  const delay = Math.min(Math.max(Number(state.eventReconnectDelayMs) || 5000, 5000), 45000);
+  state.eventReconnectDelayMs = Math.min(delay * 2, 45000);
+  state.eventRetryTimer = setTimeout(() => {
+    state.eventRetryTimer = null;
+    if (!state.key || document.visibilityState === "hidden") return;
+    if (state.events && state.events.readyState === EventSource.OPEN) return;
+    connectEvents();
+  }, delay);
+}
+
+function shouldRefreshThreadListDuringEventRecovery() {
+  return !isHermesEmbedMode() || !state.threads.length;
+}
+
+async function refreshThreadListDuringEventRecovery() {
+  if (!shouldRefreshThreadListDuringEventRecovery()) return false;
+  await loadThreads({ silent: isHermesEmbedMode() || Boolean(state.threads.length) });
+  return true;
+}
+
+function scheduleEventFallbackPoll(delayMs = 8000) {
+  clearTimeout(state.eventFallbackPollTimer);
+  if (!isHermesEmbedMode()) return;
+  if (state.events && state.events.readyState === EventSource.OPEN) return;
+  state.eventFallbackMode = true;
+  state.eventFallbackPollTimer = setTimeout(async () => {
+    state.eventFallbackPollTimer = null;
+    if (!state.key || document.visibilityState === "hidden") return;
+    if (state.events && state.events.readyState === EventSource.OPEN) return;
+    try {
+      const status = await api("/api/status");
+      updateConnectionState(status);
+      clearReconnectRefreshPrompt();
+      rememberRateLimitsFromConfig(status);
+      if (status.codexProfiles) rememberCodexProfiles(status.codexProfiles);
+      await refreshThreadListDuringEventRecovery();
+      if (state.currentThreadId) await refreshCurrentThread();
+      scheduleEventFallbackPoll();
+    } catch (err) {
+      showReconnectRefreshPrompt("reconnect");
+      if (!isHermesEmbedMode()) showError(err);
+    }
+  }, delayMs);
+}
+
+async function recoverEventStreamWithApiFallback() {
+  const status = await api("/api/status");
+  updateConnectionState(status);
+  clearReconnectRefreshPrompt();
+  rememberRateLimitsFromConfig(status);
+  if (status.codexProfiles) rememberCodexProfiles(status.codexProfiles);
+  await refreshThreadListDuringEventRecovery();
+  if (state.currentThreadId) await refreshCurrentThread();
+  if (isHermesEmbedMode()) {
+    state.eventFallbackMode = true;
+    scheduleEventFallbackPoll();
+    scheduleEventReconnectRetry();
+  } else {
+    ensureEventConnection();
+  }
+}
+
 function connectEvents() {
   clearReconnectTimers();
   if (state.events) {
@@ -5839,16 +11540,19 @@ function connectEvents() {
   state.events = new EventSource(`/api/events?${params.toString()}`);
   state.events.onopen = () => {
     clearReconnectTimers();
+    resetEventFallbackState();
+    clearReconnectRefreshPrompt();
     if (state.connectionStatus) restoreConnectionState();
+    scheduleVisiblePageRefreshCheck(200, { force: true });
   };
   state.events.onmessage = (event) => {
     const payload = JSON.parse(event.data);
     if (payload.type === "status") {
       clearReconnectTimers();
       updateConnectionState(payload.status);
-      if (payload.status.rateLimits || payload.status.rateLimitsByModel) {
-        rememberRateLimits(payload.status.rateLimits, payload.status.rateLimitsByModel);
-      }
+      rememberRateLimitsFromConfig(payload.status);
+      if (payload.status.codexProfiles) rememberCodexProfiles(payload.status.codexProfiles);
+      scheduleVisiblePageRefreshCheck(1200);
       return;
     }
     if (payload.type === "notification") applyNotification(payload.method, payload.params);
@@ -5857,25 +11561,24 @@ function connectEvents() {
   };
   state.events.onerror = () => {
     if (document.visibilityState === "hidden") return;
+    state.eventReconnectFailures += 1;
     clearTimeout(state.reconnectNoticeTimer);
     state.reconnectNoticeTimer = setTimeout(() => {
       if (state.events && state.events.readyState !== EventSource.OPEN && document.visibilityState !== "hidden") {
-        markActivity("重连");
-        updateConnectionState(null, "Reconnecting");
+        if (!isHermesEmbedMode()) {
+          markActivity("重连");
+          updateConnectionState(null, "Reconnecting");
+        }
       }
     }, 3000);
     clearTimeout(state.recoveryTimer);
     state.recoveryTimer = setTimeout(async () => {
       if (!state.events || state.events.readyState === EventSource.OPEN || document.visibilityState === "hidden") return;
       try {
-        const status = await api("/api/status");
-        updateConnectionState(status);
-        if (status.rateLimits || status.rateLimitsByModel) rememberRateLimits(status.rateLimits, status.rateLimitsByModel);
-        await loadThreads();
-        await refreshCurrentThread();
-        ensureEventConnection();
+        await recoverEventStreamWithApiFallback();
       } catch (err) {
-        showError(err);
+        showReconnectRefreshPrompt("reconnect");
+        if (!isHermesEmbedMode()) showError(err);
       }
     }, 8000);
     return;
@@ -5956,6 +11659,15 @@ function scheduleVisualRecovery(reason = "visual", delay = 0, options = {}) {
 
 function scheduleMobileResume(reason = "resume", delay = 80) {
   if (document.visibilityState === "hidden") return;
+  if (state.startupInProgress) {
+    forceVisualRecovery(reason);
+    postClientEvent("mobile_resume_skipped_startup", {
+      reason,
+      currentThreadId: state.currentThreadId || "",
+      hasThreadOpenIntent: Boolean(state.startupThreadOpenPending),
+    });
+    return;
+  }
   const seq = ++state.resumeSeq;
   clearTimeout(state.resumeTimer);
   clearResumeVisualTimers();
@@ -5982,10 +11694,25 @@ async function resumeMobileSession(reason = "resume") {
     state.pollStableCount = 0;
     const status = await api("/api/status");
     updateConnectionState(status);
-    if (status.rateLimits || status.rateLimitsByModel) rememberRateLimits(status.rateLimits, status.rateLimitsByModel);
+    rememberRateLimitsFromConfig(status);
+    if (status.codexProfiles) rememberCodexProfiles(status.codexProfiles);
     await loadThreads({ silent: Boolean(state.threads.length) });
-    if (state.currentThreadId) await refreshCurrentThread();
-    else await restoreThreadSelection();
+    if (state.currentThreadId && state.currentThread && !state.currentThread.mobileLoading && !state.currentThread.mobileLoadError) {
+      if (currentThreadNeedsForegroundRefresh()) {
+        scheduleCurrentThreadRefresh(250);
+      } else {
+        postClientEvent("mobile_resume_thread_refresh_skipped", {
+          reason,
+          currentThreadId: state.currentThreadId || "",
+          status: statusText(state.currentThread && state.currentThread.status),
+          activeTurnId: state.activeTurnId || "",
+        });
+      }
+    } else if (state.currentThreadId) {
+      await refreshCurrentThread();
+    } else {
+      await restoreThreadSelection();
+    }
     scheduleLivePollIfNeeded(1200);
     const elapsedMs = roundedDurationMs(startedAt);
     if (elapsedMs > 1200) {
@@ -6020,6 +11747,24 @@ function scrollConversationToBottom() {
   scheduleScrollToBottomButtonUpdate();
 }
 
+function scheduleConversationToBottom() {
+  if (state.bottomScrollFrame) return;
+  const scroll = () => {
+    state.bottomScrollFrame = null;
+    scrollConversationToBottom();
+  };
+  if (window.requestAnimationFrame) {
+    state.bottomScrollFrame = window.requestAnimationFrame(scroll);
+  } else {
+    state.bottomScrollFrame = setTimeout(scroll, 33);
+  }
+}
+
+function clearBottomFollowTimers() {
+  state.bottomFollowTimers.forEach((timer) => clearTimeout(timer));
+  state.bottomFollowTimers = [];
+}
+
 function clearSubmittedMessageBottomFollow() {
   state.submittedMessageBottomFollow = null;
 }
@@ -6029,6 +11774,10 @@ function clearViewportBottomFollow() {
 }
 
 function shouldFollowSubmittedMessageToBottom() {
+  if (isUserReadingCurrentTurn()) {
+    clearSubmittedMessageBottomFollow();
+    return false;
+  }
   const threadId = state.currentThreadId || (state.currentThread && state.currentThread.id) || "";
   const shouldFollow = conversationScroll.shouldFollowSubmittedMessage(state.submittedMessageBottomFollow, {
     threadId,
@@ -6039,6 +11788,10 @@ function shouldFollowSubmittedMessageToBottom() {
 }
 
 function shouldFollowViewportChangeToBottom() {
+  if (isUserReadingCurrentTurn()) {
+    clearViewportBottomFollow();
+    return false;
+  }
   const threadId = state.currentThreadId || (state.currentThread && state.currentThread.id) || "";
   const shouldFollow = conversationScroll.shouldFollowViewport(state.viewportBottomFollow, {
     threadId,
@@ -6049,10 +11802,13 @@ function shouldFollowViewportChangeToBottom() {
 }
 
 function scheduleBottomFollowScroll(shouldFollow) {
+  clearBottomFollowTimers();
   [0, 80, 240, 600, 1200].forEach((delay) => {
-    window.setTimeout(() => {
-      if (shouldFollow()) scrollConversationToBottom();
+    const timer = window.setTimeout(() => {
+      state.bottomFollowTimers = state.bottomFollowTimers.filter((entry) => entry !== timer);
+      if (shouldFollow()) scheduleConversationToBottom();
     }, delay);
+    state.bottomFollowTimers.push(timer);
   });
 }
 
@@ -6073,6 +11829,32 @@ function followSubmittedMessageToBottom(threadId, clientSubmissionId = "") {
   clearConversationAutoScrollHold();
   clearRecentCompletedReplyAnchor();
   scheduleSubmittedMessageBottomFollowScroll();
+}
+
+function sustainSubmittedMessageBottomFollow(turn, itemType, field) {
+  if (itemType !== "agentMessage" || field !== "text") return;
+  if (!turn || !isLatestTurn(turn) || !isLiveTurn(turn)) return;
+  const follow = state.submittedMessageBottomFollow;
+  const threadId = state.currentThreadId || (state.currentThread && state.currentThread.id) || "";
+  if (!threadId || !follow || String(follow.threadId || "") !== String(threadId)) return;
+  if (!conversationScroll.shouldFollowSubmittedMessage(follow, { threadId, nowMs: Date.now() })) return;
+  state.submittedMessageBottomFollow = conversationScroll.extendSubmittedMessageFollow(follow, {
+    nowMs: Date.now(),
+  });
+  scheduleSubmittedMessageBottomFollowScroll();
+}
+
+function followThreadOpenToBottom(threadId, ttlMs = 8000) {
+  const id = String(threadId || "").trim();
+  if (!id) return;
+  state.viewportBottomFollow = conversationScroll.createViewportFollow(id, {
+    reason: "thread-open",
+    nowMs: Date.now(),
+    ttlMs,
+  });
+  clearConversationAutoScrollHold();
+  clearRecentCompletedReplyAnchor();
+  scheduleViewportBottomFollowScroll();
 }
 
 function followViewportChangeToBottom(reason = "viewport") {
@@ -6124,6 +11906,10 @@ function syncConversationScrollPosition(options = {}) {
   noteConversationBottomState(options);
 }
 
+function hasRecentConversationScrollIntent(nowMs = Date.now()) {
+  return nowMs - Number(state.conversationScrollIntentAtMs || 0) <= CONVERSATION_SCROLL_INTENT_MS;
+}
+
 function rememberConversationScrollIntent() {
   state.conversationScrollIntentAtMs = Date.now();
   clearSubmittedMessageBottomFollow();
@@ -6136,7 +11922,7 @@ function clearConversationAutoScrollHold() {
 }
 
 function rememberConversationAutoScrollHold() {
-  const turn = currentLiveTurn() || latestTurn();
+  const turn = turnForConversationAutoScrollHold();
   const threadId = state.currentThreadId || (state.currentThread && state.currentThread.id) || "";
   if (!threadId || !turn || !turn.id) return;
   state.autoScrollHold = {
@@ -6153,14 +11939,30 @@ function shouldHoldAutoScrollForCurrentTurn() {
   return Boolean(threadId && turn && hold.threadId === String(threadId) && hold.turnId === String(turn.id || ""));
 }
 
+function turnForConversationAutoScrollHold() {
+  const live = currentLiveTurn();
+  if (live) return live;
+  const turn = latestTurn();
+  return isRecentReplyJumpTurn(turn) ? turn : null;
+}
+
+function isUserReadingCurrentTurn(options = {}) {
+  const nearBottom = Object.prototype.hasOwnProperty.call(options, "nearBottom")
+    ? Boolean(options.nearBottom)
+    : isConversationNearBottom();
+  if (nearBottom) return false;
+  if (shouldHoldAutoScrollForCurrentTurn()) return true;
+  if (!hasRecentConversationScrollIntent()) return false;
+  return Boolean(turnForConversationAutoScrollHold());
+}
+
 function updateConversationAutoScrollHoldFromScroll() {
-  if (Date.now() < state.programmaticScrollUntilMs) return;
   if (isConversationNearBottom()) {
     clearConversationAutoScrollHold();
     return;
   }
-  if (Date.now() - Number(state.conversationScrollIntentAtMs || 0) > 1200) return;
-  if (currentLiveTurn()) rememberConversationAutoScrollHold();
+  if (!hasRecentConversationScrollIntent()) return;
+  if (turnForConversationAutoScrollHold()) rememberConversationAutoScrollHold();
 }
 
 function clearRecentCompletedReplyAnchor() {
@@ -6170,11 +11972,22 @@ function clearRecentCompletedReplyAnchor() {
 function rememberRecentCompletedTurnReply(turnId) {
   const threadId = state.currentThreadId || (state.currentThread && state.currentThread.id) || "";
   if (!threadId || !turnId) return;
+  const normalizedThreadId = String(threadId);
+  const normalizedTurnId = String(turnId);
+  const previousAnchor = state.recentCompletedReplyAnchor;
+  const keepActivatedByUserScroll = Boolean(
+    previousAnchor
+      && previousAnchor.threadId === normalizedThreadId
+      && previousAnchor.turnId === normalizedTurnId
+      && previousAnchor.activatedByUserScroll,
+  );
   state.recentCompletedReplyAnchor = {
-    threadId: String(threadId),
-    turnId: String(turnId),
+    threadId: normalizedThreadId,
+    turnId: normalizedTurnId,
     completedAtMs: Date.now(),
-    activatedByUserScroll: false,
+    activatedByCompletion: true,
+    activatedByUserScroll: keepActivatedByUserScroll,
+    receiptStartLocated: false,
   };
 }
 
@@ -6191,15 +12004,20 @@ function numericTimestampMs(value) {
 
 function turnCompletedAtMs(turn, thread = null) {
   if (!turn) return 0;
-  return numericTimestampMs(turn.completedAtMs)
+  const explicitCompletedAt = numericTimestampMs(turn.completedAtMs)
     || numericTimestampMs(turn.completedAt)
     || numericTimestampMs(turn.completed_at_ms)
     || numericTimestampMs(turn.completed_at)
     || numericTimestampMs(turn.finishedAt)
-    || numericTimestampMs(turn.finished_at)
-    || numericTimestampMs(turn.updatedAt)
+    || numericTimestampMs(turn.finished_at);
+  if (explicitCompletedAt) return explicitCompletedAt;
+  if (!isTurnComplete(turn)) return 0;
+  const startedAt = turnStartedAtMs(turn);
+  const fallback = numericTimestampMs(turn.updatedAt)
     || numericTimestampMs(turn.updated_at)
     || numericTimestampMs(thread && (thread.updatedAt || thread.updated_at));
+  if (!fallback || (startedAt && fallback < startedAt)) return 0;
+  return fallback;
 }
 
 function isRecentReplyJumpTurn(turn) {
@@ -6218,7 +12036,9 @@ function activateRecentCompletedReplyAnchorFromUserScroll() {
     threadId: String(threadId),
     turnId: String(turn.id),
     completedAtMs: Date.now(),
+    activatedByCompletion: false,
     activatedByUserScroll: true,
+    receiptStartLocated: false,
   };
   return true;
 }
@@ -6230,12 +12050,12 @@ function updateRecentCompletedReplyAnchorFromScroll() {
   const previousTop = Number(state.conversationLastScrollTop || 0);
   const delta = currentTop - previousTop;
   state.conversationLastScrollTop = currentTop;
-  noteConversationBottomState({ userIntent: Date.now() - Number(state.conversationScrollIntentAtMs || 0) <= 1200 });
+  noteConversationBottomState({ userIntent: hasRecentConversationScrollIntent() });
   if (Date.now() < state.programmaticScrollUntilMs) return;
-  if (Date.now() - Number(state.conversationScrollIntentAtMs || 0) > 1200) return;
+  if (!hasRecentConversationScrollIntent()) return;
   if (delta < -2) {
     activateRecentCompletedReplyAnchorFromUserScroll();
-  } else if (delta > 2) {
+  } else if (delta > 2 && !(state.recentCompletedReplyAnchor && state.recentCompletedReplyAnchor.activatedByCompletion)) {
     clearRecentCompletedReplyAnchor();
   }
 }
@@ -6245,7 +12065,7 @@ function currentRecentCompletedReplyAnchor() {
   if (!anchor) return null;
   const threadId = state.currentThreadId || (state.currentThread && state.currentThread.id) || "";
   if (!threadId || anchor.threadId !== String(threadId)) return null;
-  if (!anchor.activatedByUserScroll) return null;
+  if (!anchor.activatedByUserScroll && !anchor.activatedByCompletion) return null;
   if (Date.now() - Number(anchor.completedAtMs || 0) > TURN_REPLY_JUMP_WINDOW_MS) {
     clearRecentCompletedReplyAnchor();
     return null;
@@ -6262,13 +12082,55 @@ function turnNodeForId(turnId) {
     .find((node) => node.dataset.turn === String(turnId)) || null;
 }
 
-function turnReplyStartNode(anchor = currentRecentCompletedReplyAnchor()) {
+function turnFinalReceiptNode(anchor = currentRecentCompletedReplyAnchor()) {
   if (!anchor) return null;
   const turnNode = turnNodeForId(anchor.turnId);
   if (!turnNode) return null;
-  const replies = Array.from(turnNode.querySelectorAll(".item.agentMessage"));
-  if (replies.length) return replies[0];
-  return turnNode.querySelector(".item:not(.userMessage):not(.live-operation)") || turnNode;
+  const finalReceipts = Array.from(turnNode.querySelectorAll(".item.agentMessage, .item.plan"));
+  if (finalReceipts.length) return finalReceipts[finalReceipts.length - 1];
+  const fallbackItems = Array.from(turnNode.querySelectorAll(".item:not(.userMessage):not(.live-operation):not(.turnUsageSummary)"));
+  if (fallbackItems.length) return fallbackItems[fallbackItems.length - 1];
+  return turnNode;
+}
+
+function finalReceiptItemForTurn(turn) {
+  const items = Array.isArray(turn && turn.items) ? turn.items : [];
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i];
+    if (item && (item.type === "agentMessage" || item.type === "plan")) return item;
+  }
+  return null;
+}
+
+function finalReceiptTextForTurn(turn) {
+  const item = finalReceiptItemForTurn(turn);
+  return String(item && item.text || "").trim();
+}
+
+function shouldScrollToLongReceiptStart(turn) {
+  return Boolean(turn && isTurnComplete(turn) && finalReceiptTextForTurn(turn).length >= LONG_RECEIPT_SCROLL_CHARS);
+}
+
+function pendingCompletedReceiptStartTurnId() {
+  const anchor = currentRecentCompletedReplyAnchor();
+  if (!anchor || !anchor.activatedByCompletion || anchor.receiptStartLocated) return "";
+  const turn = turnById(anchor.turnId);
+  if (!shouldScrollToLongReceiptStart(turn)) return "";
+  return String(anchor.turnId || "");
+}
+
+function scrollConversationToTurnReceiptStart(turnId) {
+  if (!turnId) return;
+  const target = turnFinalReceiptNode({ turnId });
+  if (!target) return;
+  clearSubmittedMessageBottomFollow();
+  clearViewportBottomFollow();
+  clearConversationNearBottomState();
+  scrollNodeIntoConversationView(target);
+  if (state.recentCompletedReplyAnchor && state.recentCompletedReplyAnchor.turnId === String(turnId)) {
+    state.recentCompletedReplyAnchor.receiptStartLocated = true;
+  }
+  scheduleScrollToBottomButtonUpdate();
 }
 
 function scrollNodeIntoConversationView(node, margin = 12) {
@@ -6282,8 +12144,44 @@ function scrollNodeIntoConversationView(node, margin = 12) {
   syncConversationScrollPosition();
 }
 
+function ensureUsageSummaryExpandedVisible(summary) {
+  const el = $("conversation");
+  if (!el || !summary || !summary.open) return;
+  const adjust = () => {
+    if (!summary.open || !summary.isConnected) return;
+    const viewport = el.getBoundingClientRect();
+    const rect = summary.getBoundingClientRect();
+    const margin = 14;
+    const availableHeight = Math.max(0, viewport.height - margin * 2);
+    const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    let nextScrollTop = el.scrollTop;
+    if (rect.height > availableHeight && rect.top < viewport.top + margin) {
+      nextScrollTop += rect.top - viewport.top - margin;
+    } else if (rect.bottom > viewport.bottom - margin) {
+      nextScrollTop += rect.bottom - viewport.bottom + margin;
+    }
+    nextScrollTop = Math.max(0, Math.min(nextScrollTop, maxScrollTop));
+    if (Math.abs(nextScrollTop - el.scrollTop) < 2) return;
+    markProgrammaticConversationScroll();
+    el.scrollTop = nextScrollTop;
+    syncConversationScrollPosition();
+    scheduleScrollToBottomButtonUpdate();
+  };
+  if (window.requestAnimationFrame) window.requestAnimationFrame(adjust);
+  else window.setTimeout(adjust, 0);
+  window.setTimeout(adjust, 160);
+}
+
+function handleUsageSummaryToggle(event) {
+  const summary = event && event.target && event.target.closest
+    ? event.target.closest(".turn-usage-summary")
+    : null;
+  if (!summary || !summary.open) return;
+  ensureUsageSummaryExpandedVisible(summary);
+}
+
 function scrollConversationToTurnReply() {
-  const target = turnReplyStartNode();
+  const target = turnFinalReceiptNode();
   if (!target) return;
   clearSubmittedMessageBottomFollow();
   clearViewportBottomFollow();
@@ -6321,14 +12219,14 @@ function updateScrollToBottomButton() {
   button.tabIndex = shouldShow ? 0 : -1;
   if (!replyButton) return;
   const replyAnchor = currentRecentCompletedReplyAnchor();
-  const replyNode = turnReplyStartNode(replyAnchor);
+  const replyNode = turnFinalReceiptNode(replyAnchor);
   const shouldShowReply = Boolean(
     state.currentThread
       && !state.currentThread.mobileLoading
       && !state.currentThread.mobileLoadError
       && isScrollable
       && replyNode
-      && isNodeAboveConversationViewport(replyNode),
+      && isNodeStartAboveConversationViewport(replyNode),
   );
   replyButton.classList.toggle("hidden", !shouldShowReply);
   replyButton.setAttribute("aria-hidden", shouldShowReply ? "false" : "true");
@@ -6522,6 +12420,9 @@ function localUserMessageItem(text, attachments, clientSubmissionId) {
   return {
     id: `local-user-${clientSubmissionId || Date.now()}`,
     type: "userMessage",
+    mobilePendingSubmission: true,
+    clientSubmissionId: clientSubmissionId || "",
+    startedAtMs: Date.now(),
     content: [{
       type: "text",
       text: appendLocalAttachmentSummary(text, attachments),
@@ -6540,13 +12441,45 @@ function pendingAttachmentBytes(extra = []) {
     + extra.reduce((total, file) => total + file.size, 0);
 }
 
-function addAttachmentFiles(fileList) {
+async function prepareAttachmentFile(file) {
+  if (!imageCompressor || typeof imageCompressor.compressImageFile !== "function") return file;
+  try {
+    return await imageCompressor.compressImageFile(file);
+  } catch (err) {
+    postClientEvent("attachment_image_compression_failed", {
+      name: file && file.name ? String(file.name).slice(0, 120) : "",
+      type: file && file.type ? String(file.type).slice(0, 80) : "",
+      size: file && Number.isFinite(file.size) ? Number(file.size) : 0,
+      message: err && err.message ? err.message : String(err),
+    });
+    return file;
+  }
+}
+
+async function prepareAttachmentFiles(files) {
+  const prepared = [];
+  for (const file of files) {
+    prepared.push(await prepareAttachmentFile(file));
+  }
+  return prepared;
+}
+
+async function addAttachmentFiles(fileList) {
   const files = Array.from(fileList || []).filter(Boolean);
   if (!files.length) return;
+  state.attachmentProcessingCount += 1;
+  updateComposerControls();
+  let preparedFiles = files;
+  try {
+    preparedFiles = await prepareAttachmentFiles(files);
+  } finally {
+    state.attachmentProcessingCount = Math.max(0, state.attachmentProcessingCount - 1);
+    updateComposerControls();
+  }
   const draftKey = currentDraftKey();
   const startIndex = state.pendingAttachments.length;
   const accepted = [];
-  for (const file of files) {
+  for (const file of preparedFiles) {
     if (state.pendingAttachments.length + accepted.length >= state.maxUploadFiles) {
       showError(new Error(`Too many attachments; max ${state.maxUploadFiles}`));
       break;
@@ -6891,6 +12824,20 @@ function runtimeSelectedValue(kind) {
   return "";
 }
 
+function codexFastCommandEnabled() {
+  return Boolean(state.codexFastMode);
+}
+
+function setCodexFastCommandEnabled(enabled) {
+  state.codexFastMode = Boolean(enabled);
+  if (state.codexFastMode) localStorage.setItem(STORAGE_CODEX_FAST_MODE, "on");
+  else localStorage.removeItem(STORAGE_CODEX_FAST_MODE);
+  renderComposerSettings();
+  updateComposerControls();
+  saveCurrentDraftNow();
+  showComposerFastHint(state.codexFastMode);
+}
+
 function applyRuntimeSelection(kind, value) {
   const selected = String(value || "").trim();
   if (!selected) return;
@@ -6906,6 +12853,7 @@ function applyRuntimeSelection(kind, value) {
   closeComposerRuntimeMenu();
   renderComposerSettings();
   updateComposerControls();
+  saveCurrentDraftNow();
 }
 
 function closeComposerRuntimeMenu() {
@@ -7003,13 +12951,20 @@ function toggleQuotaDetails(anchor) {
 }
 
 function renderComposerSettings() {
+  const commandControl = $("composerCommandControl");
   const modelControl = $("composerModelControl");
   const effortControl = $("composerEffortControl");
   const permissionControl = $("composerPermissionControl");
-  if (!modelControl || !effortControl || !permissionControl) return;
+  if (!commandControl || !modelControl || !effortControl || !permissionControl) return;
   const selectedModel = selectedComposerModel();
   const selectedEffort = selectedComposerEffort();
   const selectedPermission = selectedComposerPermissionMode();
+  const fastEnabled = codexFastCommandEnabled();
+  commandControl.classList.toggle("is-fast", fastEnabled);
+  commandControl.setAttribute("aria-pressed", fastEnabled ? "true" : "false");
+  commandControl.title = fastEnabled ? "Fast mode on" : "Fast mode off";
+  commandControl.setAttribute("aria-label", fastEnabled ? "Fast mode on" : "Fast mode off");
+  commandControl.disabled = state.composerBusy;
   const controls = [
     [modelControl, selectedModel ? labelForModel(selectedModel) : "--", state.newThreadDraft || state.composerModel ? "下一轮使用" : "当前记录"],
     [effortControl, selectedEffort ? labelForEffort(selectedEffort) : "--", state.newThreadDraft || state.composerEffort ? "下一轮使用" : "当前记录"],
@@ -7033,8 +12988,10 @@ function updateComposerControls() {
     && !state.currentThread.mobileLoadError);
   const hasNewThreadDraft = Boolean(state.newThreadDraft);
   const canComposeNewThread = Boolean(hasNewThreadDraft && state.selectedCwd);
-  const disabled = !(hasThread || canComposeNewThread) || state.composerBusy;
+  const disabled = !(hasThread || canComposeNewThread) || state.composerBusy || state.attachmentProcessingCount > 0;
   const hasContent = composerHasContent();
+  const goalCommandMode = Boolean(!hasNewThreadDraft && isThreadGoalCommandText(composerText()));
+  const commandMode = Boolean(!hasNewThreadDraft && isThreadTaskCardCommandText(composerText()));
   const interruptMode = Boolean(!hasNewThreadDraft && state.activeTurnId) && !hasContent;
   const steerMode = Boolean(!hasNewThreadDraft && state.activeTurnId) && hasContent;
   const sendButton = $("sendMessage");
@@ -7050,7 +13007,7 @@ function updateComposerControls() {
   attachButton.classList.toggle("disabled", disabled);
   attachButton.setAttribute("aria-disabled", disabled ? "true" : "false");
   attachButton.tabIndex = disabled ? -1 : 0;
-  for (const id of ["composerModelControl", "composerEffortControl", "composerPermissionControl", "quotaUsage"]) {
+  for (const id of ["composerCommandControl", "composerModelControl", "composerEffortControl", "composerPermissionControl", "quotaUsage"]) {
     const button = $(id);
     if (button) button.disabled = disabled;
   }
@@ -7078,6 +13035,14 @@ function updateComposerControls() {
     sendButton.title = "Retry sending message";
     sendButton.classList.add("send-failed");
     sendButton.classList.remove("sending", "interrupt-mode", "steer-mode");
+  } else if (goalCommandMode) {
+    sendButton.textContent = "Goal";
+    sendButton.title = "Open goal dialog";
+    sendButton.classList.remove("sending", "send-failed", "interrupt-mode", "steer-mode");
+  } else if (commandMode) {
+    sendButton.textContent = "Task card";
+    sendButton.title = "Ask Codex to draft a cross-thread task card";
+    sendButton.classList.remove("sending", "send-failed", "interrupt-mode", "steer-mode");
   } else if (steerMode) {
     sendButton.textContent = "引导";
     sendButton.title = "Guide the current running turn";
@@ -7096,6 +13061,198 @@ function hasTransferFiles(event) {
   return types.includes("Files");
 }
 
+function goalDialogFormValues(options = {}) {
+  const requireObjective = options.requireObjective !== false;
+  const thread = currentGoalDialogThread();
+  const threadId = String(thread && thread.id || state.goalDialogThreadId || "").trim();
+  const objectiveInput = $("goalObjectiveInput");
+  const budgetInput = $("goalTokenBudgetInput");
+  const objective = String(objectiveInput && objectiveInput.value || "").trim();
+  const rawBudget = String(budgetInput && budgetInput.value || "").trim();
+  if (!threadId) {
+    showError(new Error("No thread is selected"));
+    return null;
+  }
+  if (requireObjective && !objective) {
+    showError(new Error("Goal objective is required"));
+    if (objectiveInput) objectiveInput.focus();
+    return null;
+  }
+  let tokenBudget = 0;
+  if (rawBudget) {
+    tokenBudget = Number(rawBudget);
+    if (!Number.isFinite(tokenBudget) || tokenBudget <= 0) {
+      showError(new Error("Token budget must be a positive number"));
+      if (budgetInput) budgetInput.focus();
+      return null;
+    }
+    tokenBudget = Math.trunc(tokenBudget);
+  }
+  return {
+    thread,
+    threadId,
+    objective,
+    tokenBudget: tokenBudget > 0 ? tokenBudget : null,
+  };
+}
+
+async function submitThreadGoalMessage(event) {
+  if (event && typeof event.preventDefault === "function") event.preventDefault();
+  if (state.goalSubmitBusy || state.composerBusy) {
+    if (state.composerBusy) showError(new Error("A message is already sending"));
+    return;
+  }
+  const values = goalDialogFormValues();
+  if (!values) return;
+  const { threadId, objective, tokenBudget } = values;
+  state.composerBusy = true;
+  state.sendButtonHint = "";
+  setThreadGoalDialogBusy(true, "Saving...");
+  markActivity("Goal set");
+  updateComposerControls();
+  try {
+    postClientEvent("goal_request_start", { threadId });
+    const result = await api(`/api/threads/${encodeURIComponent(threadId)}/goal`, {
+      method: "POST",
+      body: JSON.stringify({
+        objective,
+        tokenBudget,
+      }),
+      timeoutMs: 30000,
+    });
+    const responseGoal = normalizeThreadGoal(result && result.goal, threadId);
+    const visibleGoal = responseGoal || submittedThreadGoal(threadId, objective, tokenBudget);
+    if (visibleGoal) updateThreadGoalState(threadId, visibleGoal);
+    closeThreadGoalDialog(true);
+    $("connectionState").classList.remove("error");
+    $("connectionState").textContent = "Goal set";
+    markActivity("Goal set");
+    postClientEvent("goal_request_success", { threadId, hasResponseGoal: Boolean(responseGoal) });
+    if (threadId === state.currentThreadId) scheduleCurrentThreadRefresh(600);
+    loadThreads({ silent: true }).catch(showError);
+  } catch (err) {
+    const message = normalizeClientErrorMessage(err && err.message ? err.message : String(err))
+      || "Goal set failed";
+    $("connectionState").classList.add("error");
+    $("connectionState").textContent = message;
+    postClientEvent("goal_request_failure", {
+      threadId,
+      message,
+    });
+    showError(new Error(message));
+  } finally {
+    state.composerBusy = false;
+    setThreadGoalDialogBusy(false);
+    updateComposerControls();
+  }
+}
+
+function threadGoalActionStatusText(action) {
+  if (action === "continue") return "Goal continued";
+  if (action === "pause") return "Goal paused";
+  if (action === "cancel") return "Goal cancelled";
+  return "Goal updated";
+}
+
+function threadGoalActionBusyText(action) {
+  if (action === "continue") return "Continuing...";
+  if (action === "pause") return "Pausing...";
+  if (action === "cancel") return "Cancelling...";
+  return "Sending...";
+}
+
+async function runThreadGoalDialogAction(action, event) {
+  if (event && typeof event.preventDefault === "function") event.preventDefault();
+  if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+  if (state.goalSubmitBusy || state.composerBusy) {
+    if (state.composerBusy) showError(new Error("A message is already sending"));
+    return;
+  }
+  const normalizedAction = String(action || "").trim().toLowerCase();
+  const values = goalDialogFormValues({ requireObjective: normalizedAction !== "cancel" });
+  if (!values) return;
+  const { threadId, objective, tokenBudget } = values;
+  state.composerBusy = true;
+  state.sendButtonHint = "";
+  setThreadGoalDialogBusy(true, threadGoalActionBusyText(normalizedAction));
+  markActivity("Goal action");
+  updateComposerControls();
+  try {
+    postClientEvent("goal_action_start", { threadId, action: normalizedAction });
+    const result = await api(`/api/threads/${encodeURIComponent(threadId)}/goal/actions`, {
+      method: "POST",
+      body: JSON.stringify({
+        action: normalizedAction,
+        objective: objective || undefined,
+        tokenBudget,
+      }),
+      timeoutMs: 30000,
+    });
+    const responseGoal = normalizeThreadGoal(result && result.goal, threadId);
+    if (normalizedAction === "cancel") {
+      updateThreadGoalState(threadId, null);
+    } else if (responseGoal) {
+      updateThreadGoalState(threadId, responseGoal);
+    } else if (objective) {
+      updateThreadGoalState(threadId, submittedThreadGoal(threadId, objective, tokenBudget));
+    }
+    closeThreadGoalDialog(true);
+    $("connectionState").classList.remove("error");
+    $("connectionState").textContent = threadGoalActionStatusText(normalizedAction);
+    markActivity(threadGoalActionStatusText(normalizedAction));
+    postClientEvent("goal_action_success", { threadId, action: normalizedAction, hasResponseGoal: Boolean(responseGoal) });
+    if (threadId === state.currentThreadId) scheduleCurrentThreadRefresh(600);
+    loadThreads({ silent: true }).catch(showError);
+  } catch (err) {
+    const message = normalizeClientErrorMessage(err && err.message ? err.message : String(err))
+      || "Goal action failed";
+    $("connectionState").classList.add("error");
+    $("connectionState").textContent = message;
+    postClientEvent("goal_action_failure", {
+      threadId,
+      action: normalizedAction,
+      message,
+    });
+    showError(new Error(message));
+  } finally {
+    state.composerBusy = false;
+    setThreadGoalDialogBusy(false);
+    updateComposerControls();
+  }
+}
+
+function requestGoalDialogSubmitFromEnter(event) {
+  if (!event || event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+  if (state.goalSubmitBusy || state.composerBusy) return;
+  event.preventDefault();
+  event.stopPropagation();
+  requestGoalDialogSubmit();
+}
+
+function requestGoalDialogSubmitFromButton(event) {
+  if (event && typeof event.preventDefault === "function") event.preventDefault();
+  if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+  const now = Date.now();
+  if (now - state.lastGoalButtonSubmitAt < 650) return;
+  state.lastGoalButtonSubmitAt = now;
+  const button = $("goalSubmitButton");
+  if (button && button.disabled) return;
+  postClientEvent("goal_button_pressed", {
+    threadId: state.goalDialogThreadId || state.currentThreadId || "",
+    eventType: event && event.type || "",
+  });
+  requestGoalDialogSubmit();
+}
+
+function requestGoalDialogSubmit() {
+  const form = $("goalForm");
+  if (form && typeof form.requestSubmit === "function") {
+    form.requestSubmit();
+  } else {
+    submitThreadGoalMessage().catch(showError);
+  }
+}
+
 async function sendMessage(event) {
   if (event && typeof event.preventDefault === "function") event.preventDefault();
   if (state.composerBusy) return;
@@ -7103,6 +13260,22 @@ async function sendMessage(event) {
   const input = $("messageInput");
   const text = composerText();
   const hasContent = Boolean(text || state.pendingAttachments.length);
+  const threadGoalCommand = isThreadGoalCommandText(text);
+  if (threadGoalCommand) {
+    if (state.newThreadDraft) {
+      showError(new Error("/g is only available in an existing thread"));
+      return;
+    }
+    if (state.pendingAttachments.length) {
+      showError(new Error("/g does not support attachments"));
+      return;
+    }
+    if (!state.currentThreadId) return;
+    setComposerText("");
+    scheduleCurrentDraftSave();
+    openThreadGoalDialog(state.currentThreadId);
+    return;
+  }
   if (state.newThreadDraft) {
     await sendNewThreadMessage(text, hasContent, input);
     return;
@@ -7112,7 +13285,13 @@ async function sendMessage(event) {
     return;
   }
   if ((!text && !state.pendingAttachments.length) || !state.currentThreadId) return;
-  const steering = Boolean(state.activeTurnId && hasContent);
+  const threadTaskCardCommand = isThreadTaskCardCommandText(text);
+  if (threadTaskCardCommand && state.pendingAttachments.length) {
+    showError(new Error("# task-card commands do not support attachments yet"));
+    return;
+  }
+  const outboundText = threadTaskCardCommand ? buildThreadTaskCardDraftRequestText(text) : text;
+  const steering = Boolean(!threadTaskCardCommand && state.activeTurnId && hasContent);
   const steerTurnId = steering ? String(state.activeTurnId) : "";
   const submittedDraftKey = currentDraftKey();
   const clientSubmissionId = createSubmissionId();
@@ -7120,21 +13299,22 @@ async function sendMessage(event) {
   state.sendButtonHint = "";
   startSendProgressWatchdog(state.currentThreadId);
   if (steering) setSteerFeedback("sending", { threadId: state.currentThreadId, turnId: steerTurnId, clientSubmissionId });
-  else markActivity("发送");
+  else markActivity(threadTaskCardCommand ? "任务卡片" : "发送");
   updateComposerControls();
   if (state.sendProgressWarned) {
-    $("connectionState").textContent = steering ? "引导中…" : "发送中…";
+    $("connectionState").textContent = steering ? "引导中…" : (threadTaskCardCommand ? "Task card draft request" : "发送中…");
     $("connectionState").classList.remove("error");
   }
   try {
     const body = new FormData();
     body.append("clientSubmissionId", clientSubmissionId);
-    body.append("text", text);
+    body.append("text", outboundText);
     if (state.currentThread && state.currentThread.cwd) body.append("cwd", state.currentThread.cwd);
     if (steerTurnId) body.append("activeTurnId", steerTurnId);
     body.append("model", selectedComposerModel());
     body.append("effort", selectedComposerEffort());
     body.append("permissionMode", selectedComposerPermissionMode());
+    if (codexFastCommandEnabled()) body.append("fastMode", "1");
     for (const item of state.pendingAttachments) {
       body.append("attachments", item.file, item.file.name || "upload");
     }
@@ -7146,22 +13326,20 @@ async function sendMessage(event) {
     });
     setComposerText("");
     clearPendingAttachments();
-    clearDraftForKey(submittedDraftKey);
+    writeCurrentDraftToKey(submittedDraftKey);
     if (!steering) {
-      state.composerModel = "";
-      state.composerEffort = "";
-      state.composerPermissionMode = "";
       renderComposerSettings();
     }
     input.blur();
     $("connectionState").classList.remove("error");
     if (steering) setSteerFeedback("delivered", { threadId: state.currentThreadId, turnId: steerTurnId, clientSubmissionId });
     else {
-      $("connectionState").textContent = "Sent";
-      markActivity("已发送");
+      $("connectionState").textContent = threadTaskCardCommand ? "Task card draft requested" : "Sent";
+      markActivity(threadTaskCardCommand ? "草案已请求" : "已发送");
     }
     scheduleCurrentThreadRefresh(600);
     scheduleLivePollIfNeeded(1200);
+    loadThreads({ silent: true }).catch(showError);
   } catch (err) {
     clearSubmittedMessageBottomFollow();
     const message = normalizeClientErrorMessage(err && err.message ? err.message : String(err))
@@ -7188,6 +13366,10 @@ async function sendNewThreadMessage(text, hasContent, input) {
   if (!hasContent) return;
   const submittedDraftKey = currentDraftKey();
   const clientSubmissionId = createSubmissionId();
+  const submittedModel = newThreadSelectedModel();
+  const submittedEffort = newThreadSelectedEffort();
+  const submittedPermissionMode = newThreadSelectedPermissionMode();
+  const submittedTitle = String(state.newThreadTitle || "").trim();
   state.composerBusy = true;
   state.sendButtonHint = "";
   $("connectionState").classList.remove("error");
@@ -7200,9 +13382,11 @@ async function sendNewThreadMessage(text, hasContent, input) {
     body.append("clientSubmissionId", clientSubmissionId);
     body.append("text", text);
     if (state.selectedCwd) body.append("cwd", state.selectedCwd);
-    body.append("model", newThreadSelectedModel());
-    body.append("effort", newThreadSelectedEffort());
-    body.append("permissionMode", newThreadSelectedPermissionMode());
+    body.append("model", submittedModel);
+    body.append("effort", submittedEffort);
+    body.append("permissionMode", submittedPermissionMode);
+    if (submittedTitle) body.append("title", submittedTitle);
+    if (codexFastCommandEnabled()) body.append("fastMode", "1");
     for (const item of state.pendingAttachments) {
       body.append("attachments", item.file, item.file.name || "upload");
     }
@@ -7217,11 +13401,18 @@ async function sendNewThreadMessage(text, hasContent, input) {
     const userItem = localUserMessageItem(text, submittedAttachments, clientSubmissionId);
     const thread = Object.assign({
       id: threadId,
-      preview: text || "新建对话",
+      name: submittedTitle || "",
+      preview: submittedTitle || text || "新建对话",
       cwd: (result && result.thread && result.thread.cwd) || state.selectedCwd || "",
       status: { type: "active" },
       turns: [],
     }, result.thread || {});
+    if (submittedTitle) {
+      thread.name = submittedTitle;
+      thread.preview = submittedTitle;
+    }
+    if (!thread.model && submittedModel) thread.model = submittedModel;
+    if (!thread.effort && submittedEffort) thread.effort = submittedEffort;
     if (turnId) {
       const existingTurn = (thread.turns || []).find((turn) => turn && turn.id === turnId);
       if (existingTurn) {
@@ -7239,13 +13430,18 @@ async function sendNewThreadMessage(text, hasContent, input) {
     }
     state.threads = [thread, ...state.threads.filter((entry) => entry.id !== threadId)];
     state.newThreadDraft = false;
+    state.newThreadTitle = "";
     state.currentThreadId = threadId;
     state.currentThread = thread;
     state.activeTurnId = turnId || state.activeTurnId;
+    state.composerModel = submittedModel || "";
+    state.composerEffort = submittedEffort || "";
+    state.composerPermissionMode = submittedPermissionMode || "";
     if (state.events) connectEvents();
     setComposerText("");
     clearPendingAttachments();
     clearDraftForKey(submittedDraftKey);
+    writeCurrentDraftToKey(draftKeyForThread(threadId));
     if (input) input.blur();
     renderComposerSettings();
     renderThreads();
@@ -7379,6 +13575,193 @@ function declineServerRequest(requestId) {
   return answerApproval(key, "deny");
 }
 
+async function mutateThreadTaskCard(cardId, action, body = {}) {
+  const id = String(cardId || "").trim();
+  if (!id || !state.currentThreadId) return;
+  $("connectionState").classList.remove("error");
+  $("connectionState").textContent = action === "approve" ? "Approving task card" : `${action} task card`;
+  try {
+    const result = await api(`/api/thread-task-cards/${encodeURIComponent(id)}/${encodeURIComponent(action)}`, {
+      method: "POST",
+      body: JSON.stringify(Object.assign({ threadId: state.currentThreadId }, body)),
+      timeoutMs: 30000,
+    });
+    if (action === "approve" && result && result.execution && result.execution.turnId) {
+      $("connectionState").textContent = "Task card approved; starting target turn";
+    } else {
+      $("connectionState").textContent = "Task card updated";
+    }
+    settleCurrentThreadTaskCard(id, action === "approve" ? "approved" : action === "delete" ? "deleted" : action === "revoke" ? "revoked" : "replied", result && result.card ? result.card : null);
+    if (action === "approve" && result && result.execution && result.execution.turnId) {
+      const injectedVisible = await waitForCurrentThreadTurn(result.execution.turnId, { timeoutMs: 10000, intervalMs: 500 });
+      $("connectionState").textContent = injectedVisible ? "Task card approved and injected" : "Task card approved; waiting for thread refresh";
+      loadThreads({ silent: true }).catch(showError);
+      return;
+    }
+    await refreshCurrentThreadAfterTaskCard();
+  } catch (err) {
+    showError(err);
+  }
+}
+
+function replyTaskCard(cardId) {
+  const card = findThreadTaskCard(cardId);
+  if (!card) return Promise.resolve();
+  const body = window.prompt("Reply body", "") || "";
+  if (!String(body).trim()) return Promise.resolve();
+  const title = `Reply: ${card.message && card.message.title ? card.message.title : "Task card"}`;
+  return mutateThreadTaskCard(card.id, "reply", {
+    format: "markdown",
+    title,
+    summary: summarizeTaskCardText(body),
+    body: String(body).trim(),
+    idempotencyKey: `task-card-reply:${card.id}:${Date.now()}:${Math.random().toString(16).slice(2, 8)}`,
+  });
+}
+
+function findThreadTaskCardDraftByKey(draftKey) {
+  const key = String(draftKey || "");
+  const thread = state.currentThread;
+  const turns = Array.isArray(thread && thread.turns) ? thread.turns : [];
+  for (const turn of turns) {
+    const items = Array.isArray(turn && turn.items) ? turn.items : [];
+    for (const item of items) {
+      if (!item || (item.type !== "agentMessage" && item.type !== "plan")) continue;
+      const draft = parseThreadTaskCardDraftText(item.text || "");
+      if (!draft) continue;
+      const itemKey = threadTaskCardDraftKeyForDraft(turn, draft, item);
+      const legacyItemKey = threadTaskCardDraftKey(turn.id, item.id || "");
+      if (itemKey !== key && legacyItemKey !== key) continue;
+      return { key, draft, turn, item };
+    }
+  }
+  return null;
+}
+
+function setThreadTaskCardDraftState(draftKey, nextState, options = {}) {
+  const key = String(draftKey || "");
+  if (!key) return;
+  state.threadTaskCardDraftStates.set(key, Object.assign({}, threadTaskCardDraftState(key), nextState || {}, { updatedAtMs: Date.now() }));
+  saveThreadTaskCardDraftStates();
+  if (options.render !== false) renderCurrentThread();
+}
+
+function dismissThreadTaskCardDraft(draftKey) {
+  setThreadTaskCardDraftState(draftKey, { status: "dismissed", error: "" });
+}
+
+function queueThreadTaskCardDraftCreation(draftKey) {
+  const key = String(draftKey || "");
+  if (!key || state.scheduledThreadTaskCardDraftCreations.has(key) || state.activeThreadTaskCardDraftCreations.has(key)) return;
+  state.scheduledThreadTaskCardDraftCreations.add(key);
+  const current = threadTaskCardDraftState(key);
+  setThreadTaskCardDraftState(key, {
+    status: "creating",
+    error: "",
+    attempts: Math.max(0, Number(current.attempts || 0)) + 1,
+  }, { render: false });
+  window.setTimeout(() => {
+    state.scheduledThreadTaskCardDraftCreations.delete(key);
+    createThreadTaskCardDraft(key).catch(showError);
+  }, 0);
+}
+
+async function createThreadTaskCardDraft(draftKey) {
+  const activeKey = String(draftKey || "");
+  if (!activeKey || state.activeThreadTaskCardDraftCreations.has(activeKey)) return;
+  state.activeThreadTaskCardDraftCreations.add(activeKey);
+  try {
+    const resolved = findThreadTaskCardDraftByKey(draftKey);
+    if (!resolved || !state.currentThreadId || !state.currentThread) {
+      setThreadTaskCardDraftState(draftKey, { status: "pending", error: "" }, { render: false });
+      return;
+    }
+    const { draft, turn } = resolved;
+    const targetRefs = threadTaskCardDraftTargetThreads(draft);
+    const targetThreadIds = threadTaskCardDraftTargetIds(draft);
+    if (!targetThreadIds.length) {
+      setThreadTaskCardDraftState(draftKey, { status: "failed", error: draft.error || "Draft did not include a target thread id" });
+      return;
+    }
+    if (!draft.title || !draft.body) {
+      setThreadTaskCardDraftState(draftKey, { status: "failed", error: draft.error || "Draft is incomplete" });
+      return;
+    }
+    setThreadTaskCardDraftState(draftKey, { status: "creating", error: "" });
+    $("connectionState").classList.remove("error");
+    $("connectionState").textContent = "Creating task card";
+    const body = truncateThreadTaskCardBody(draft.body);
+    const targetWorkspaceIds = {};
+    for (const entry of targetRefs) {
+      if (entry.thread) targetWorkspaceIds[entry.threadId] = String(entry.thread.cwd || "");
+    }
+    const result = await api("/api/thread-task-cards", {
+      method: "POST",
+      body: JSON.stringify({
+        sourceWorkspaceId: state.currentThread.cwd || state.selectedCwd || "",
+        sourceThreadId: state.currentThreadId,
+        sourceTurnId: String(turn && turn.id || ""),
+        sourceThreadTitle: threadTitleForDisplay(state.currentThread) || state.currentThreadId,
+        targetThreadIds,
+        targetWorkspaceIds,
+        idempotencyKey: `task-card-draft:${state.currentThreadId}:${draftKey}`,
+        format: "markdown",
+        title: draft.title,
+        summary: draft.summary || summarizeTaskCardText(body),
+        body,
+        workflowMode: draft.workflowMode || "manual",
+        workflowId: draft.workflowId || "",
+      }),
+      timeoutMs: 30000,
+    });
+    const createdCards = Array.isArray(result && result.cards)
+      ? result.cards.filter(Boolean)
+      : (result && result.card ? [result.card] : []);
+    if (!createdCards.length) throw new Error("Task card creation returned no cards");
+    if (state.currentThread && String(state.currentThread.id || "") === String(state.currentThreadId || "")) {
+      for (const createdCard of createdCards) {
+        const pending = String(createdCard && createdCard.status || "pending") === "pending";
+        upsertThreadTaskCardOnThread(state.currentThread, createdCard);
+        if (pending) {
+          incrementPendingOutgoingTaskCardCount(state.currentThreadId, 1);
+          incrementPendingIncomingTaskCardCount(createdCard && createdCard.target && createdCard.target.threadId, 1);
+        }
+      }
+    }
+    setThreadTaskCardDraftState(draftKey, {
+      status: "created",
+      error: "",
+      cardId: String(createdCards[0] && createdCards[0].id || ""),
+      cardIds: createdCards.map((card) => String(card && card.id || "")).filter(Boolean),
+    });
+    $("connectionState").classList.remove("error");
+    $("connectionState").textContent = createdCards.length === 1
+      ? "Task card created; opening target thread"
+      : `Task cards created: ${createdCards.length}`;
+    state.pendingPluginRouteHint = createdCards.length === 1 ? normalizePluginRouteHint({
+      pluginId: "codex-mobile",
+      route: "thread-task-card",
+      threadId: createdCards[0].target && createdCards[0].target.threadId || targetThreadIds[0],
+      taskId: createdCards[0].id,
+    }) : null;
+    renderThreads();
+    loadThreads({ silent: true }).catch(showError);
+    if (createdCards.length === 1) {
+      await loadThread(createdCards[0].target && createdCards[0].target.threadId || targetThreadIds[0], { source: "task-card-created" });
+    } else {
+      renderCurrentThread();
+    }
+  } catch (err) {
+    setThreadTaskCardDraftState(draftKey, {
+      status: "failed",
+      error: normalizeClientErrorMessage(err && err.message ? err.message : String(err)) || "Task card creation failed",
+    });
+    throw err;
+  } finally {
+    state.activeThreadTaskCardDraftCreations.delete(activeKey);
+  }
+}
+
 function wireUi() {
   $("loginForm").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -7394,6 +13777,14 @@ function wireUi() {
       document.removeEventListener("pointerdown", onSidebarWorkspaceOutsidePointer);
     };
     const onSidebarWorkspaceOption = (event) => {
+      const createOption = event.target.closest("[data-create-workspace]");
+      if (createOption) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeSidebarWorkspaceMenu();
+        openCreateWorkspaceDialog();
+        return;
+      }
       const option = event.target.closest("[data-workspace-value]");
       if (!option) return;
       const selectedWorkspace = option.dataset.workspaceValue || "";
@@ -7427,13 +13818,73 @@ function wireUi() {
     sidebarWorkspaceMenu.addEventListener("click", onSidebarWorkspaceOption);
     closeSidebarWorkspaceMenu();
   }
+  const workspaceTokenUsage = $("workspaceTokenUsage");
+  if (workspaceTokenUsage) {
+    workspaceTokenUsage.addEventListener("click", (event) => {
+      const button = event.target && event.target.closest("[data-workspace-token-usage-toggle]");
+      if (!button) return;
+      openWorkspaceStatsDialog();
+    });
+  }
+  const workspaceStatsClose = $("workspaceStatsClose");
+  if (workspaceStatsClose) workspaceStatsClose.addEventListener("click", closeWorkspaceStatsDialog);
+  const workspaceStatsDialog = $("workspaceStatsDialog");
+  if (workspaceStatsDialog) {
+    workspaceStatsDialog.addEventListener("click", (event) => {
+      if (event.target === workspaceStatsDialog) closeWorkspaceStatsDialog();
+    });
+  }
   $("newThreadButton").addEventListener("click", enterNewThreadDraft);
   $("refreshThreads").addEventListener("click", () => loadThreads().catch(showError));
   $("pushNotifications").addEventListener("click", () => handlePushButtonClick().catch(showError));
-  if ($("appUpdateStatus")) $("appUpdateStatus").addEventListener("click", () => handleAppUpdateClick().catch(showError));
+  if ($("appUpdateStatus")) $("appUpdateStatus").addEventListener("click", openUpdatePanel);
+  if ($("publicPrStatus")) $("publicPrStatus").addEventListener("click", () => handlePublicPrStatusClick().catch(showError));
+  if ($("updateDialogClose")) $("updateDialogClose").addEventListener("click", closeUpdatePanel);
+  if ($("updatePanelContent")) $("updatePanelContent").addEventListener("click", handleUpdatePanelClick);
+  if ($("updateDialog")) $("updateDialog").addEventListener("click", (event) => {
+    if (event.target === $("updateDialog")) closeUpdatePanel();
+  });
+  if ($("hardRefreshButton")) $("hardRefreshButton").addEventListener("click", () => handleHardRefreshClick().catch(showError));
   if ($("sharedRestartButton")) $("sharedRestartButton").addEventListener("click", () => handleSharedRestartClick().catch(showError));
+  if ($("restartConfirmCancel")) $("restartConfirmCancel").addEventListener("click", () => closeSharedRestartDialog(false));
+  if ($("restartConfirmProceed")) $("restartConfirmProceed").addEventListener("click", () => closeSharedRestartDialog(true));
+  if ($("restartConfirmDialog")) $("restartConfirmDialog").addEventListener("click", (event) => {
+    if (event.target === $("restartConfirmDialog")) closeSharedRestartDialog(false);
+  });
+  if ($("goalForm")) $("goalForm").addEventListener("submit", (event) => submitThreadGoalMessage(event).catch(showError));
+  if ($("goalObjectiveInput")) $("goalObjectiveInput").addEventListener("keydown", requestGoalDialogSubmitFromEnter);
+  if ($("goalTokenBudgetInput")) $("goalTokenBudgetInput").addEventListener("keydown", requestGoalDialogSubmitFromEnter);
+  if ($("goalSubmitButton")) $("goalSubmitButton").addEventListener("pointerdown", requestGoalDialogSubmitFromButton);
+  if ($("goalSubmitButton")) $("goalSubmitButton").addEventListener("pointerup", requestGoalDialogSubmitFromButton);
+  if ($("goalSubmitButton")) $("goalSubmitButton").addEventListener("touchend", requestGoalDialogSubmitFromButton, { passive: false });
+  if ($("goalSubmitButton")) $("goalSubmitButton").addEventListener("click", requestGoalDialogSubmitFromButton);
+  if ($("goalContinueButton")) $("goalContinueButton").addEventListener("click", (event) => runThreadGoalDialogAction("continue", event).catch(showError));
+  if ($("goalPauseButton")) $("goalPauseButton").addEventListener("click", (event) => runThreadGoalDialogAction("pause", event).catch(showError));
+  if ($("goalClearButton")) $("goalClearButton").addEventListener("click", (event) => runThreadGoalDialogAction("cancel", event).catch(showError));
+  if ($("goalCancelButton")) $("goalCancelButton").addEventListener("click", () => closeThreadGoalDialog(false));
+  if ($("goalDialogClose")) $("goalDialogClose").addEventListener("click", () => closeThreadGoalDialog(false));
+  if ($("goalDialog")) $("goalDialog").addEventListener("click", (event) => {
+    if (event.target === $("goalDialog")) closeThreadGoalDialog(false);
+  });
+  if ($("themeSettingsToggle")) $("themeSettingsToggle").addEventListener("click", () => {
+    loadCodexProfiles().catch(showError);
+    setTimeout(() => publishPluginNavigationState({ force: true }), 0);
+  });
   const settingsPanel = $("themeSettingsPanel");
-  if (settingsPanel) settingsPanel.addEventListener("click", handleFontSizeChoice);
+  if (settingsPanel) {
+    settingsPanel.addEventListener("click", handleFontSizeChoice);
+    settingsPanel.addEventListener("click", (event) => handleCodexProfileSettingsClick(event).catch(showError));
+  }
+  const commandControl = $("composerCommandControl");
+  if (commandControl) {
+    commandControl.addEventListener("pointerdown", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (commandControl.disabled) return;
+      closeComposerRuntimeMenu();
+      setCodexFastCommandEnabled(!codexFastCommandEnabled());
+    });
+  }
   const runtimeControls = [
     ["composerModelControl", "model"],
     ["composerEffortControl", "effort"],
@@ -7503,34 +13954,41 @@ function wireUi() {
     clearTimeout(state.searchTimer);
     state.searchTimer = setTimeout(() => loadThreads().catch(showError), 250);
   });
-  $("threadList").addEventListener("pointerdown", beginThreadSwipe);
   $("threadList").addEventListener("pointerdown", beginThreadLongPress);
-  $("threadList").addEventListener("pointermove", moveThreadSwipe, { passive: false });
   $("threadList").addEventListener("pointermove", moveThreadLongPressPointer, { passive: true });
-  $("threadList").addEventListener("pointerup", endThreadSwipe);
   $("threadList").addEventListener("pointerup", cancelThreadLongPress);
-  $("threadList").addEventListener("pointercancel", cancelThreadSwipe);
   $("threadList").addEventListener("pointercancel", cancelThreadLongPress);
-  $("threadList").addEventListener("touchstart", beginThreadSwipeTouch, { passive: true });
   $("threadList").addEventListener("touchstart", beginThreadLongPressTouch, { passive: true });
-  $("threadList").addEventListener("touchmove", moveThreadSwipeTouch, { passive: false });
   $("threadList").addEventListener("touchmove", moveThreadLongPressTouch, { passive: true });
-  $("threadList").addEventListener("touchend", endThreadSwipeTouch, { passive: true });
   $("threadList").addEventListener("touchend", cancelThreadLongPress, { passive: true });
-  $("threadList").addEventListener("touchcancel", endThreadSwipeTouch, { passive: true });
   $("threadList").addEventListener("touchcancel", cancelThreadLongPress, { passive: true });
-  $("threadList").addEventListener("click", suppressThreadClickAfterSwipe, true);
   $("threadList").addEventListener("contextmenu", handleThreadListContextMenu);
   if ($("threadActionSheet")) $("threadActionSheet").addEventListener("click", handleThreadAction);
+  if ($("continuationConfirm")) $("continuationConfirm").addEventListener("click", () => {
+    const threadId = state.continuationDialogThreadId;
+    const thread = threadId === "__current__" ? (state.currentThread || null) : threadById(threadId);
+    startNewThreadFromThread(thread).catch(showError);
+  });
+  if ($("continuationCancel")) $("continuationCancel").addEventListener("click", closeContinuationDialog);
+  if ($("continuationDialog")) $("continuationDialog").addEventListener("click", (event) => {
+    if (event.target === $("continuationDialog")) closeContinuationDialog();
+  });
   if ($("renameForm")) $("renameForm").addEventListener("submit", submitRename);
   if ($("renameCancel")) $("renameCancel").addEventListener("click", closeRenameDialog);
   if ($("renameDialog")) $("renameDialog").addEventListener("click", (event) => {
     if (event.target === $("renameDialog")) closeRenameDialog();
   });
-  document.addEventListener("touchstart", beginSidebarEdgeSwipe, { passive: true });
+  if ($("createWorkspaceForm")) $("createWorkspaceForm").addEventListener("submit", submitCreateWorkspace);
+  if ($("createWorkspaceCancel")) $("createWorkspaceCancel").addEventListener("click", closeCreateWorkspaceDialog);
+  if ($("createWorkspaceDialog")) $("createWorkspaceDialog").addEventListener("click", (event) => {
+    if (event.target === $("createWorkspaceDialog")) closeCreateWorkspaceDialog();
+  });
+  document.addEventListener("touchstart", beginSidebarEdgeSwipe, { passive: false });
   document.addEventListener("touchmove", moveSidebarEdgeSwipe, { passive: false });
   document.addEventListener("touchend", finishSidebarEdgeSwipe, { passive: true });
   document.addEventListener("touchcancel", cancelSidebarEdgeSwipe, { passive: true });
+  window.addEventListener("popstate", handleAndroidBackToSidebarPopState);
+  ensureAndroidBackToSidebarSentinel();
   $("openMenu").addEventListener("click", openSidebarMenu);
   $("closeMenu").addEventListener("click", closeSidebarMenu);
   const pageRefreshPrompt = $("pageRefreshPrompt");
@@ -7541,7 +13999,6 @@ function wireUi() {
   $("interruptTurn").addEventListener("click", interruptActiveTurn);
   if ($("scrollToBottom")) $("scrollToBottom").addEventListener("click", () => {
     clearConversationAutoScrollHold();
-    clearRecentCompletedReplyAnchor();
     clearSubmittedMessageBottomFollow();
     clearViewportBottomFollow();
     scrollConversationToBottom();
@@ -7555,11 +14012,12 @@ function wireUi() {
   $("conversation").addEventListener("touchcancel", cancelSubagentSwipe, { passive: true });
   $("conversation").addEventListener("wheel", rememberConversationScrollIntent, { passive: true });
   $("conversation").addEventListener("wheel", handleSubagentWheelSwipe, { passive: true });
+  $("conversation").addEventListener("toggle", handleUsageSummaryToggle, true);
   $("conversation").addEventListener("scroll", () => {
-    if (state.leavingItems.size) scheduleLeavingCleanup(120);
     updateRecentCompletedReplyAnchorFromScroll();
     updateConversationAutoScrollHoldFromScroll();
     updateScrollToBottomButton();
+    maybeLoadOlderThreadTurnsFromScroll();
   }, { passive: true });
   $("conversation").addEventListener("click", (event) => {
     const copyButton = event.target.closest("[data-copy-key]");
@@ -7574,9 +14032,48 @@ function wireUi() {
       });
       return;
     }
+    const localFileLink = event.target.closest("[data-local-file-path]");
+    if (localFileLink) {
+      event.preventDefault();
+      event.stopPropagation();
+      openLocalFilePreview(localFileLink).catch(showError);
+      return;
+    }
+    const mermaidButton = event.target.closest("[data-mermaid-action]");
+    if (mermaidButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      handleMermaidAction(mermaidButton);
+      return;
+    }
+    const githubPreviewExpand = event.target.closest("[data-github-link-preview-expand]");
+    if (githubPreviewExpand) {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleGitHubLinkPreview(githubPreviewExpand);
+      return;
+    }
     const button = event.target.closest("[data-approval-action]");
     if (button) {
       answerApproval(button.dataset.approvalId, button.dataset.approvalAction).catch(showError);
+      return;
+    }
+    const taskButton = event.target.closest("[data-task-card-action]");
+    if (taskButton) {
+      const action = taskButton.dataset.taskCardAction || "";
+      const cardId = taskButton.dataset.taskCardId || "";
+      if (action === "reply") {
+        replyTaskCard(cardId).catch(showError);
+      } else if (action === "approve" || action === "delete" || action === "revoke") {
+        mutateThreadTaskCard(cardId, action).catch(showError);
+      }
+      return;
+    }
+    const taskDraftButton = event.target.closest("[data-task-card-draft-action]");
+    if (taskDraftButton) {
+      const action = String(taskDraftButton.dataset.taskCardDraftAction || "");
+      const draftKey = String(taskDraftButton.dataset.taskCardDraftKey || "");
+      if (action === "dismiss") dismissThreadTaskCardDraft(draftKey);
       return;
     }
     const option = event.target.closest("[data-server-response-text]");
@@ -7600,6 +14097,7 @@ function wireUi() {
     const responseText = new FormData(form).get("responseText") || "";
     answerServerRequest(requestId, serverRequestPayload(request, String(responseText), form.dataset.serverQuestionId || "answer")).catch(showError);
   });
+  $("conversation").addEventListener("error", handleConversationImageError, true);
   $("messageInput").addEventListener("input", (event) => {
     autoSizeMessageInput(event.target);
     if (state.sendButtonHint && !state.composerBusy) state.sendButtonHint = "";
@@ -7619,7 +14117,7 @@ function wireUi() {
   });
   $("messageInput").addEventListener("paste", (event) => {
     const files = Array.from((event.clipboardData && event.clipboardData.files) || []);
-    if (files.length) addAttachmentFiles(files);
+    if (files.length) addAttachmentFiles(files).catch(showError);
     const text = event.clipboardData && event.clipboardData.getData("text/plain");
     if (text) {
       event.preventDefault();
@@ -7632,13 +14130,71 @@ function wireUi() {
     $("fileInput").click();
   });
   $("fileInput").addEventListener("change", (event) => {
-    addAttachmentFiles(event.target.files);
+    addAttachmentFiles(event.target.files).catch(showError);
     event.target.value = "";
   });
   $("attachmentList").addEventListener("click", (event) => {
     const button = event.target.closest("[data-remove-attachment]");
     if (button) removeAttachment(button.dataset.removeAttachment);
   });
+  if ($("filePreviewClose")) $("filePreviewClose").addEventListener("click", closeFilePreview);
+  if ($("filePreviewDialog")) {
+    const filePreviewDialog = $("filePreviewDialog");
+    filePreviewDialog.addEventListener("touchstart", beginFilePreviewSwipe, { passive: false });
+    filePreviewDialog.addEventListener("touchmove", moveFilePreviewSwipe, { passive: false });
+    filePreviewDialog.addEventListener("touchend", finishFilePreviewSwipe, { passive: false });
+    filePreviewDialog.addEventListener("touchcancel", cancelFilePreviewSwipe, { passive: true });
+    filePreviewDialog.addEventListener("click", (event) => {
+    if (event.target === $("filePreviewDialog")) {
+      closeFilePreview();
+      return;
+    }
+    const copyButton = event.target.closest("[data-copy-key]");
+    if (copyButton) {
+      event.preventDefault();
+      handleCopyButtonClick(copyButton).catch(() => {
+        copyButton.textContent = "复制失败";
+      });
+      return;
+    }
+    const localFileLink = event.target.closest("[data-local-file-path]");
+    if (localFileLink) {
+      event.preventDefault();
+      openLocalFilePreview(localFileLink).catch(showError);
+      return;
+    }
+    const mermaidButton = event.target.closest("[data-mermaid-action]");
+    if (mermaidButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      handleMermaidAction(mermaidButton);
+      return;
+    }
+    const githubPreviewExpand = event.target.closest("[data-github-link-preview-expand]");
+    if (githubPreviewExpand) {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleGitHubLinkPreview(githubPreviewExpand);
+    }
+    });
+  }
+  if ($("mermaidPreviewClose")) $("mermaidPreviewClose").addEventListener("click", closeMermaidPreview);
+  if ($("mermaidPreviewDialog")) {
+    const mermaidDialog = $("mermaidPreviewDialog");
+    mermaidDialog.addEventListener("click", (event) => {
+      if (event.target === mermaidDialog) {
+        closeMermaidPreview();
+        return;
+      }
+      const mermaidButton = event.target.closest("[data-mermaid-action]");
+      if (mermaidButton) {
+        event.preventDefault();
+        event.stopPropagation();
+        handleMermaidAction(mermaidButton);
+      }
+    });
+  }
+  installMermaidThemeObserver();
   $("composer").addEventListener("dragover", (event) => {
     if (!(state.currentThreadId || state.newThreadDraft) || !hasTransferFiles(event)) return;
     event.preventDefault();
@@ -7649,13 +14205,20 @@ function wireUi() {
     if (!(state.currentThreadId || state.newThreadDraft) || !hasTransferFiles(event)) return;
     event.preventDefault();
     $("composer").classList.remove("drag-over");
-    addAttachmentFiles(event.dataTransfer.files);
+    addAttachmentFiles(event.dataTransfer.files).catch(showError);
   });
   updateViewportVars();
+  applyPluginAppearancePreference(state.pluginAppearance);
   applyFontSizePreference();
   renderFontSizeControl();
   installOpenBridgeHandler();
   installLaunchQueueHandler();
+  installPluginWindowingGuards();
+  installHermesPluginBackSwipeGuard();
+  window.addEventListener("message", (event) => {
+    if (handleHermesPluginViewportMessage(event && event.data)) return;
+    if (pluginEmbedApi.isBackMessage && pluginEmbedApi.isBackMessage(event)) handlePluginBack(event);
+  });
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("message", handleServiceWorkerMessage);
   }
@@ -7665,7 +14228,10 @@ function wireUi() {
       currentThreadId: state.currentThreadId || "",
       eventOpen: Boolean(state.events && state.events.readyState === EventSource.OPEN),
     });
-    if (document.visibilityState === "visible") schedulePageRefreshCheck(200, { force: true });
+    if (document.visibilityState === "visible") {
+      ensureAndroidBackToSidebarSentinel();
+      schedulePageRefreshCheck(200, { force: true });
+    }
     scheduleMobileResume("visibility");
   });
   window.addEventListener("pageshow", (event) => {
@@ -7674,59 +14240,88 @@ function wireUi() {
       currentThreadId: state.currentThreadId || "",
     });
     const threadId = applyUrlThreadSelection({ load: true });
+    const pluginRouteHint = applyUrlPluginRouteHint({ load: true });
+    ensureAndroidBackToSidebarSentinel();
     schedulePageRefreshCheck(200, { force: true });
-    scheduleMobileResume("pageshow", threadId ? 240 : 80);
+    scheduleMobileResume("pageshow", threadId || pluginRouteHint ? 240 : 80);
   });
   window.addEventListener("focus", () => {
     const threadId = applyUrlThreadSelection({ load: true });
+    const pluginRouteHint = applyUrlPluginRouteHint({ load: true });
+    ensureAndroidBackToSidebarSentinel();
     schedulePageRefreshCheck(600);
-    scheduleMobileResume("focus", threadId ? 300 : 150);
+    scheduleMobileResume("focus", threadId || pluginRouteHint ? 300 : 150);
   });
   window.addEventListener("blur", () => scheduleVisualRecovery("window-blur", 180, { render: false }));
   window.addEventListener("pagehide", saveCurrentDraftNow);
   window.addEventListener("beforeunload", saveCurrentDraftNow);
-  document.addEventListener("focusin", () => scheduleVisualRecovery("focusin", 40, { render: false, heavy: false, delays: [40, 180] }));
+  document.addEventListener("focusin", () => {
+    if (!isHermesKeyboardInputActive()) {
+      scheduleVisualRecovery("focusin", 40, { render: false, heavy: false, delays: [40, 180] });
+    }
+    scheduleVisibleImageFailureScan([0, 80, 240]);
+    cleanupExternalMermaidErrorArtifacts();
+  });
   document.addEventListener("focusout", () => scheduleVisualRecovery("focusout", 160, { render: false, heavy: false, delays: [160, 420] }));
   window.addEventListener("orientationchange", () => {
     followViewportChangeToBottom("orientation");
     scheduleMobileResume("orientation", 250);
   });
   window.addEventListener("resize", () => {
-    followViewportChangeToBottom("resize");
     updateViewportVars();
     updateComposerHeightVar();
-    scheduleFocusedComposerVisible([0, 80, 220]);
-    scheduleViewportBottomFollowScroll();
-    scheduleVisualRecovery("resize", 40, { render: false, heavy: false, delays: [40, 180] });
+    if (!isHermesKeyboardInputActive()) {
+      scheduleFocusedComposerVisible([0, 80, 220]);
+      followViewportChangeToBottom("resize");
+      scheduleViewportBottomFollowScroll();
+      scheduleVisualRecovery("resize", 40, { render: false, heavy: false, delays: [40, 180] });
+    }
   });
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", () => {
-      followViewportChangeToBottom("visual-viewport-resize");
       updateViewportVars();
       updateComposerHeightVar();
-      scheduleFocusedComposerVisible();
-      scheduleViewportBottomFollowScroll();
-      scheduleVisualRecovery("visual-viewport", 40, { render: false, heavy: false, delays: [40, 180, 520] });
+      if (!isHermesKeyboardInputActive()) {
+        scheduleFocusedComposerVisible();
+        followViewportChangeToBottom("visual-viewport-resize");
+        scheduleViewportBottomFollowScroll();
+        scheduleVisualRecovery("visual-viewport", 40, { render: false, heavy: false, delays: [40, 180, 520] });
+      }
     });
     window.visualViewport.addEventListener("scroll", () => {
-      followViewportChangeToBottom("visual-viewport-scroll");
       updateViewportVars();
-      scheduleFocusedComposerVisible([0, 80, 220]);
-      scheduleViewportBottomFollowScroll();
-      scheduleVisualRecovery("visual-viewport-scroll", 40, { render: false, heavy: false, delays: [40, 180] });
+      if (!isHermesKeyboardInputActive()) {
+        scheduleFocusedComposerVisible([0, 80, 220]);
+        followViewportChangeToBottom("visual-viewport-scroll");
+        scheduleViewportBottomFollowScroll();
+        scheduleVisualRecovery("visual-viewport-scroll", 40, { render: false, heavy: false, delays: [40, 180] });
+      }
     });
   }
 }
 
 async function start() {
+  const startStartedAt = nowPerfMs();
+  state.startupInProgress = true;
   wireUi();
+  installCodexMobileVisualHarnessFacade();
+  if (isHermesEmbedMode()) showPluginStartupLoading();
   startRelativeTimeTimer();
   startUiWatchdog();
   const connectionKey = consumeConnectionKeyFromUrl();
+  state.startupThreadOpenPending = hasStartupThreadOpenIntent();
+  if (state.key && state.startupThreadOpenPending) {
+    showApp();
+    renderCurrentThread();
+    postStartupStage("early_opening_rendered", startStartedAt);
+  }
+  const configStartedAt = nowPerfMs();
   const config = await fetch("/api/public-config").then((res) => res.json());
+  postStartupStage("public_config_done", startStartedAt, { durationMs: roundedDurationMs(configStartedAt) });
   initializePageBuildState(config);
   startPageRefreshChecks();
   state.appVersion = String(config.version || "");
+  state.serverPlatform = String(config.platform || "");
   state.maxUploadBytes = Number(config.maxUploadBytes || state.maxUploadBytes);
   state.maxUploadFiles = Number(config.maxUploadFiles || state.maxUploadFiles);
   state.rolloutWarningThresholdBytes = Number(config.rolloutWarningBytes || state.rolloutWarningThresholdBytes);
@@ -7748,24 +14343,85 @@ async function start() {
     remote: config.update && config.update.remote || "origin",
     branch: config.update && config.update.branch || "main",
   };
+  state.publicPrEnabled = Boolean(config.publicPullRequests && config.publicPullRequests.enabled);
+  state.publicPrRepository = String(config.publicPullRequests && config.publicPullRequests.repository || "");
+  state.publicReleaseEnabled = Boolean(config.publicRelease && config.publicRelease.enabled);
+  state.publicReleaseRepository = String(config.publicRelease && config.publicRelease.repository || state.publicPrRepository || "");
+  state.publicReleaseBranch = String(config.publicRelease && config.publicRelease.branch || "main");
+  state.appWorkspacePath = String(config.workspacePath || state.appWorkspacePath || "").trim();
+  state.workspaceCreateEnabled = config.workspaceCreate ? config.workspaceCreate.enabled !== false : true;
+  state.workspaceCreateRoot = String(config.workspaceCreate && config.workspaceCreate.defaultRoot || "").trim();
+  state.workspaceCreateRoots = normalizeOptionList(config.workspaceCreate && config.workspaceCreate.roots || []);
+  state.publicPrStatus = {
+    enabled: state.publicPrEnabled,
+    repository: state.publicPrRepository,
+  };
+  state.publicReleaseStatus = {
+    enabled: state.publicReleaseEnabled,
+    repository: state.publicReleaseRepository,
+    branch: state.publicReleaseBranch,
+  };
   renderAppUpdateStatus();
+  renderPublicPrStatus();
+  renderUpdatePanel();
   renderSharedRestartButton();
   renderComposerSettings();
-  rememberRateLimits(config.rateLimits || null, config.rateLimitsByModel || null);
+  rememberRateLimitsFromConfig(config);
+  rememberCodexProfiles(config.codexProfiles || null);
   updatePushButton();
-  if (config.authRequired && connectionKey) {
-    await login(connectionKey).catch((err) => showLogin(err.message));
+  if (isHermesEmbedMode() && state.pluginLaunchSession) {
+    try {
+      await exchangePluginLaunchSession();
+    } catch (err) {
+      requestHermesPluginRefresh(pluginRefreshReasonForApiError({
+        status: 401,
+        message: err && err.message ? err.message : String(err),
+        path: "/api/v1/hermes/plugin/session",
+      }) || "plugin_launch_invalid", { force: true });
+      showPluginEmbedRecovering("Refreshing Codex Mobile plugin launch...");
+      state.startupInProgress = false;
+      return;
+    }
+  } else if (config.authRequired && connectionKey) {
+    try {
+      await login(connectionKey);
+      resumeRememberedContinuationJob().catch(showError);
+    } catch (err) {
+      showLogin(err && err.message ? err.message : String(err));
+    }
+    state.startupInProgress = false;
+    postStartupStage("startup_done", startStartedAt);
     return;
   }
   if (config.authRequired && !state.key) {
-    showLogin();
+    if (isHermesEmbedMode()) {
+      requestHermesPluginRefresh("plugin_session_missing", { force: true });
+      showPluginEmbedRecovering("Refreshing Codex Mobile plugin session...");
+    }
+    else showLogin();
+    state.startupInProgress = false;
     return;
   }
   showApp();
+  if (state.startupThreadOpenPending) renderCurrentThread();
+  postStartupStage("app_shown", startStartedAt);
   await bootstrap().catch((err) => {
+    hidePluginStartupLoading();
     showError(err);
-    if (/unauthorized/i.test(err.message)) showLogin();
+    if (/unauthorized|forbidden|session expired|invalid session|invalid launch/i.test(err.message || "")) {
+      if (isHermesEmbedMode()) {
+        requestHermesPluginRefresh(pluginRefreshReasonForApiError({
+          status: /forbidden/i.test(err.message || "") ? 403 : 401,
+          message: err && err.message ? err.message : String(err),
+          path: "",
+        }) || "auth_state_changed", { force: true });
+        showPluginEmbedRecovering("Refreshing Codex Mobile plugin session...");
+      }
+      else showLogin();
+    }
   });
+  state.startupInProgress = false;
+  postStartupStage("startup_done", startStartedAt);
   resumeRememberedContinuationJob().catch(showError);
 }
 

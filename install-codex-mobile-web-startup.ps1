@@ -5,6 +5,12 @@ param(
     [string]$CodexExe = "",
     [string]$UserId = "",
     [string]$UserProfilePath = "",
+    [string]$HermesPluginBaseUrl = "",
+    [string]$PublicBaseUrl = "",
+    [string]$HermesPluginFrameOrigins = "",
+    [string]$HermesPluginNotificationBaseUrl = "",
+    [string]$HermesPluginNotificationKey = "",
+    [string]$HermesPluginNotificationKeyFile = "",
     [switch]$RunAsSystem,
     [switch]$InteractiveLogon,
     [switch]$AllowManagedFallback,
@@ -70,6 +76,24 @@ $arguments = @(
 if (-not [string]::IsNullOrWhiteSpace($CodexExe)) {
     $arguments += @("-CodexExe", (Quote-TaskArgument $CodexExe))
 }
+if (-not [string]::IsNullOrWhiteSpace($HermesPluginBaseUrl)) {
+    $arguments += @("-HermesPluginBaseUrl", (Quote-TaskArgument $HermesPluginBaseUrl))
+}
+if (-not [string]::IsNullOrWhiteSpace($PublicBaseUrl)) {
+    $arguments += @("-PublicBaseUrl", (Quote-TaskArgument $PublicBaseUrl))
+}
+if (-not [string]::IsNullOrWhiteSpace($HermesPluginFrameOrigins)) {
+    $arguments += @("-HermesPluginFrameOrigins", (Quote-TaskArgument $HermesPluginFrameOrigins))
+}
+if (-not [string]::IsNullOrWhiteSpace($HermesPluginNotificationBaseUrl)) {
+    $arguments += @("-HermesPluginNotificationBaseUrl", (Quote-TaskArgument $HermesPluginNotificationBaseUrl))
+}
+if (-not [string]::IsNullOrWhiteSpace($HermesPluginNotificationKey)) {
+    $arguments += @("-HermesPluginNotificationKey", (Quote-TaskArgument $HermesPluginNotificationKey))
+}
+if (-not [string]::IsNullOrWhiteSpace($HermesPluginNotificationKeyFile)) {
+    $arguments += @("-HermesPluginNotificationKeyFile", (Quote-TaskArgument $HermesPluginNotificationKeyFile))
+}
 if (-not $AllowManagedFallback) {
     $arguments += "-EnsureStandaloneMux"
     $arguments += "-RequireSharedAppServer"
@@ -100,6 +124,7 @@ $settings = New-ScheduledTaskSettingsSet `
     -StartWhenAvailable `
     -MultipleInstances IgnoreNew `
     -ExecutionTimeLimit ([TimeSpan]::Zero)
+$settings.Hidden = $true
 if ($RunAsSystem) {
     $principal = New-ScheduledTaskPrincipal `
         -UserId "SYSTEM" `

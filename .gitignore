@@ -19,6 +19,8 @@ uploads/
 *.err.log
 *.log.err
 codex-app-server-mux.exe
+codex-app-server-mux-win.exe
+.codegraph/
 
 .DS_Store
 Thumbs.db

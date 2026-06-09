@@ -16,8 +16,11 @@ test("thread detail keeps app-server turns-list pagination cursor", () => {
 
 test("mobile thread view can load older turns by cursor", () => {
   assert.match(appJs, /data-load-older-turns/);
-  assert.match(appJs, /function loadOlderTurns\(\)/);
-  assert.match(appJs, /\/api\/threads\/\$\{encodeURIComponent\(threadId\)\}\/turns\?\$\{params\}/);
-  assert.match(appJs, /cursor,/);
-  assert.match(appJs, /renderCurrentThread\(\{ preserveScroll: true \}\)/);
+  assert.match(appJs, /function loadOlderThreadTurns\(options = \{\}\)/);
+  assert.match(appJs, /const preserveScroll = Boolean\(options\.preserveScroll\)/);
+  assert.match(appJs, /cursor: threadTurnsCursorParam\(cursor\)/);
+  assert.match(appJs, /\/api\/threads\/\$\{encodeURIComponent\(threadId\)\}\/turns\?\$\{params\.toString\(\)\}/);
+  assert.match(appJs, /preserveConversationScrollAfterPrepend\(previousScrollTop, previousScrollHeight\)/);
+  assert.match(appJs, /loadOlderThreadTurns\(\{ preserveScroll: true, source: "scroll-top" \}\)/);
+  assert.match(appJs, /loadOlderThreadTurns\(\{ preserveScroll: true, source: "button" \}\)/);
 });

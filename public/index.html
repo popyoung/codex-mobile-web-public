@@ -5,6 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <script>
     (function () {
+      try {
+        var params = new URL(window.location.href, window.location.origin).searchParams;
+        if (params.get("embed") === "hermes") document.documentElement.classList.add("embed-hermes");
+      } catch (_) {}
+    }());
+  </script>
+  <script>
+    (function () {
       function preventZoom(event) {
         if (event && event.cancelable) event.preventDefault();
       }
@@ -25,13 +33,38 @@
   <script>
     (function () {
       var allowedThemes = { system: true, dark: true, light: true };
+      var allowedFontSizes = { small: true, default: true, large: true, xlarge: true, xxlarge: true };
+      function readPluginAppearance() {
+        var appearance = {};
+        try {
+          var params = new URL(window.location.href, window.location.origin).searchParams;
+          if (params.get("embed") !== "hermes") return appearance;
+          var theme = String(params.get("pluginTheme") || params.get("theme") || "").trim().toLowerCase();
+          var fontSize = String(params.get("pluginFontSize") || params.get("fontSize") || "").trim().toLowerCase();
+          if (allowedThemes[theme]) appearance.theme = theme;
+          if (allowedFontSizes[fontSize]) appearance.fontSize = fontSize;
+        } catch (_) {}
+        return appearance;
+      }
       function readTheme() {
+        var pluginAppearance = readPluginAppearance();
+        if (pluginAppearance.theme) return pluginAppearance.theme;
         try {
           var value = localStorage.getItem("codexMobileTheme") || "system";
           return allowedThemes[value] ? value : "system";
         } catch (_) {
           return "system";
         }
+      }
+      function readFontSize() {
+        try {
+          var value = localStorage.getItem("codexMobileFontSize") || "default";
+          if (allowedFontSizes[value]) return value;
+        } catch (_) {
+        }
+        var pluginAppearance = readPluginAppearance();
+        if (pluginAppearance.fontSize) return pluginAppearance.fontSize;
+        return "default";
       }
       function effectiveTheme(theme) {
         if (theme === "dark" || theme === "light") return theme;
@@ -54,11 +87,23 @@
         var statusMeta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
         if (statusMeta) statusMeta.setAttribute("content", appleStatusBarStyle(safeTheme));
       }
+      function applyFontSize(fontSize) {
+        var safeFontSize = allowedFontSizes[fontSize] ? fontSize : "default";
+        document.documentElement.setAttribute("data-font-size", safeFontSize);
+      }
       var initialTheme = readTheme();
+      var initialFontSize = readFontSize();
       document.documentElement.setAttribute("data-theme", initialTheme);
+      document.documentElement.setAttribute("data-font-size", initialFontSize);
       writeMeta("theme-color", themeColor(initialTheme));
       writeMeta("apple-mobile-web-app-status-bar-style", appleStatusBarStyle(initialTheme));
-      window.codexMobileTheme = { read: readTheme, apply: applyTheme };
+      window.codexMobileTheme = {
+        read: readTheme,
+        apply: applyTheme,
+        readFontSize: readFontSize,
+        applyFontSize: applyFontSize,
+        readPluginAppearance: readPluginAppearance
+      };
     }());
   </script>
   <meta name="mobile-web-app-capable" content="yes">
@@ -80,6 +125,14 @@
     </form>
   </div>
 
+  <div id="pluginStartupLoading" class="plugin-startup-loading hidden" role="status" aria-live="polite">
+    <div class="plugin-startup-panel">
+      <div class="plugin-startup-spinner" aria-hidden="true"></div>
+      <div class="plugin-startup-title" data-plugin-startup-title>正在加载 Codex...</div>
+      <div class="plugin-startup-subtitle">请稍候</div>
+    </div>
+  </div>
+
   <div id="app" class="app hidden">
     <aside id="sidebar" class="sidebar">
       <div class="side-header">
@@ -88,6 +141,8 @@
           <div id="connectionState" class="connection">Starting</div>
           <div class="version-actions">
             <button id="appUpdateStatus" class="update-status hidden" type="button" aria-live="polite" title="Check for updates">v0.1.0</button>
+            <button id="publicPrStatus" class="public-pr-status hidden" type="button" aria-live="polite" title="Check public pull requests">Public PR</button>
+            <button id="hardRefreshButton" class="hard-refresh-button" type="button" title="Hard refresh page shell" aria-label="Hard refresh page shell">硬刷新</button>
             <button id="sharedRestartButton" class="restart-button" type="button" title="Restart Mobile Web" aria-label="Restart Mobile Web">Restart</button>
           </div>
         </div>
@@ -116,6 +171,10 @@
             <button type="button" data-font-size-choice="xxlarge">超大</button>
           </div>
         </div>
+        <div class="settings-section">
+          <div class="theme-settings-title">Codex Profile</div>
+          <div id="codexProfileSettings" class="codex-profile-settings" aria-live="polite"></div>
+        </div>
         <div class="theme-settings-note">iOS PWA 顶部栏需重开后生效</div>
       </div>
 
@@ -132,6 +191,7 @@
         <button id="newThreadButton" class="sidebar-new-thread-button" type="button" title="新建对话" aria-label="新建对话">新建对话</button>
       </div>
       <div id="workspacePath" class="workspace-path" hidden></div>
+      <div id="workspaceTokenUsage" class="workspace-token-usage" hidden></div>
 
       <div class="thread-tools">
         <input id="threadSearch" class="search" type="search" placeholder="Search threads">
@@ -164,7 +224,7 @@
 
       <button id="scrollToBottom" class="scroll-bottom-button hidden" type="button" title="回到底部" aria-label="回到底部" aria-hidden="true">&#8595;</button>
 
-      <button id="scrollToTurnReply" class="scroll-bottom-button scroll-turn-reply-button hidden" type="button" title="&#22238;&#21040;&#26412;&#36718;&#22238;&#22797;" aria-label="&#22238;&#21040;&#26412;&#36718;&#22238;&#22797;" aria-hidden="true">&#8593;</button>
+      <button id="scrollToTurnReply" class="scroll-bottom-button scroll-turn-reply-button hidden" type="button" title="&#22238;&#21040;&#26412;&#36718;&#24635;&#32467;" aria-label="&#22238;&#21040;&#26412;&#36718;&#24635;&#32467;" aria-hidden="true">&#8593;</button>
 
       <form id="composer" class="composer">
         <label id="attachFiles" class="icon-button composer-icon file-picker" title="Attach files" aria-label="Attach files" aria-disabled="true" tabindex="-1">
@@ -173,6 +233,11 @@
         </label>
         <div class="composer-body">
           <div class="composer-controls">
+            <button id="composerCommandControl" class="composer-fast-toggle" type="button" aria-pressed="false" title="Fast mode off" aria-label="Fast mode off">
+              <svg class="composer-fast-icon" aria-hidden="true" viewBox="0 0 16 16" focusable="false">
+                <path d="M9.1 1.25 3.75 8.2h3.1l-.95 6.55 5.35-6.95H8.15z"></path>
+              </svg>
+            </button>
             <button id="composerModelControl" class="composer-control-card" type="button" aria-haspopup="listbox" aria-expanded="false">
               <span class="composer-chip-label">模型</span>
               <span class="composer-chip-value">--</span>
@@ -207,6 +272,7 @@
       <div id="threadActionTitle" class="thread-action-title">Session</div>
       <button class="thread-action-item" type="button" data-thread-action="rename">重命名</button>
       <button class="thread-action-item" type="button" data-thread-action="continue">压缩续接</button>
+      <button class="thread-action-item thread-action-danger" type="button" data-thread-action="archive">归档</button>
       <button class="thread-action-cancel" type="button" data-thread-action="cancel">取消</button>
     </div>
   </div>
@@ -222,12 +288,154 @@
     </form>
   </div>
 
+  <div id="createWorkspaceDialog" class="rename-dialog hidden" role="dialog" aria-labelledby="createWorkspaceTitle">
+    <form id="createWorkspaceForm" class="rename-panel">
+      <div id="createWorkspaceTitle" class="rename-title">Create Workspace</div>
+      <div id="createWorkspaceRoot" class="create-workspace-root"></div>
+      <input id="createWorkspaceInput" class="rename-input" type="text" maxlength="80" autocomplete="off" placeholder="Folder name">
+      <div id="createWorkspaceError" class="create-workspace-error" role="alert" hidden></div>
+      <div class="rename-actions">
+        <button id="createWorkspaceCancel" class="rename-cancel" type="button">取消</button>
+        <button id="createWorkspaceSubmit" class="rename-submit" type="submit">创建</button>
+      </div>
+    </form>
+  </div>
+
+  <div id="continuationDialog" class="continuation-dialog hidden" role="dialog" aria-labelledby="continuationTitle">
+    <div class="continuation-panel">
+      <div id="continuationTitle" class="continuation-title">压缩续接</div>
+      <div id="continuationSummary" class="continuation-summary">会创建一个同工作区的新线程。</div>
+      <div class="continuation-actions">
+        <button id="continuationCancel" class="continuation-cancel" type="button">取消</button>
+        <button id="continuationConfirm" class="continuation-confirm" type="button">继续</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="workspaceStatsDialog" class="workspace-stats-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="workspaceStatsTitle">
+    <div class="workspace-stats-page">
+      <div class="workspace-stats-head">
+        <div>
+          <div id="workspaceStatsTitle" class="workspace-stats-title">Token 统计</div>
+          <div id="workspaceStatsSubtitle" class="workspace-stats-subtitle"></div>
+        </div>
+        <button id="workspaceStatsClose" class="workspace-stats-close" type="button" aria-label="关闭统计">×</button>
+      </div>
+      <div id="workspaceStatsContent" class="workspace-stats-content"></div>
+    </div>
+  </div>
+
+  <div id="updateDialog" class="update-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="updateDialogTitle">
+    <div class="update-panel">
+      <div class="update-panel-head">
+        <div>
+          <div id="updateDialogTitle" class="update-panel-title">Updates</div>
+          <div id="updateDialogSubtitle" class="update-panel-subtitle">Current checkout and Public release</div>
+        </div>
+        <button id="updateDialogClose" class="update-panel-close" type="button" aria-label="Close updates">x</button>
+      </div>
+      <div id="updatePanelContent" class="update-panel-content"></div>
+    </div>
+  </div>
+
+  <div id="goalDialog" class="goal-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="goalDialogTitle">
+    <form id="goalForm" class="goal-panel">
+      <div class="goal-panel-head">
+        <div>
+          <div id="goalDialogTitle" class="goal-panel-title">Goal</div>
+          <div id="goalDialogSubtitle" class="goal-panel-subtitle"></div>
+        </div>
+        <button id="goalDialogClose" class="goal-panel-close" type="button" aria-label="Close goal dialog">x</button>
+      </div>
+      <label class="goal-field">
+        <span>Objective</span>
+        <textarea id="goalObjectiveInput" rows="4" maxlength="4000" autocomplete="off"></textarea>
+      </label>
+      <label class="goal-field">
+        <span>Token budget</span>
+        <input id="goalTokenBudgetInput" type="number" min="1" step="1" inputmode="numeric" autocomplete="off" placeholder="Optional">
+      </label>
+      <div id="goalDialogStatus" class="goal-panel-status hidden"></div>
+      <div id="goalStateActions" class="goal-state-actions hidden">
+        <button id="goalContinueButton" class="goal-action goal-action-primary" type="button">Continue</button>
+        <button id="goalPauseButton" class="goal-action" type="button">Pause</button>
+        <button id="goalClearButton" class="goal-action goal-action-danger" type="button">Cancel goal</button>
+      </div>
+      <div class="goal-actions">
+        <button id="goalCancelButton" class="goal-cancel" type="button">Cancel</button>
+        <button id="goalSubmitButton" class="goal-submit" type="submit">Send</button>
+      </div>
+    </form>
+  </div>
+
+  <div id="restartConfirmDialog" class="restart-confirm-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="restartConfirmTitle">
+    <div class="restart-confirm-panel">
+      <div class="restart-confirm-head">
+        <div>
+          <div id="restartConfirmTitle" class="restart-confirm-title">Restart Mobile Web</div>
+          <div id="restartConfirmSubtitle" class="restart-confirm-subtitle">Checking active sessions before restart</div>
+        </div>
+      </div>
+      <div id="restartConfirmContent" class="restart-confirm-content"></div>
+      <div class="restart-confirm-actions">
+        <button id="restartConfirmCancel" class="restart-confirm-cancel" type="button">Cancel</button>
+        <button id="restartConfirmProceed" class="restart-confirm-proceed" type="button">Restart</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="filePreviewDialog" class="file-preview-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="filePreviewTitle">
+    <div class="file-preview-panel">
+      <div class="file-preview-head">
+        <div class="file-preview-title-wrap">
+          <div id="filePreviewTitle" class="file-preview-title">文件预览</div>
+          <div id="filePreviewPath" class="file-preview-path"></div>
+        </div>
+        <div class="file-preview-actions">
+          <button id="filePreviewCopyPath" class="copy-button file-preview-copy-path" type="button">复制路径</button>
+          <button id="filePreviewClose" class="icon-button" type="button" aria-label="关闭文件预览" title="关闭">×</button>
+        </div>
+      </div>
+      <div id="filePreviewMeta" class="file-preview-meta"></div>
+      <div id="filePreviewBody" class="file-preview-body">正在加载文件...</div>
+    </div>
+  </div>
+
+  <div id="mermaidPreviewDialog" class="mermaid-preview-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="mermaidPreviewTitle">
+    <div class="mermaid-preview-panel">
+      <div class="mermaid-preview-head">
+        <div>
+          <div id="mermaidPreviewTitle" class="mermaid-preview-title">Mermaid 图</div>
+          <div class="mermaid-preview-subtitle">适合手机和 iPad 的放大查看</div>
+        </div>
+        <div class="mermaid-preview-actions">
+          <button class="markdown-mermaid-tool" id="mermaidPreviewZoomOut" type="button" data-mermaid-action="zoom-out" aria-label="缩小 Mermaid 图" title="缩小">-</button>
+          <button class="markdown-mermaid-tool markdown-mermaid-tool-reset" id="mermaidPreviewZoomReset" type="button" data-mermaid-action="reset" aria-label="重置 Mermaid 图缩放" title="重置">100%</button>
+          <button class="markdown-mermaid-tool" id="mermaidPreviewZoomIn" type="button" data-mermaid-action="zoom-in" aria-label="放大 Mermaid 图" title="放大">+</button>
+          <button id="mermaidPreviewClose" class="icon-button" type="button" aria-label="关闭 Mermaid 预览" title="关闭">×</button>
+        </div>
+      </div>
+      <div id="mermaidPreviewBody" class="markdown-mermaid-viewer mermaid-preview-viewer" data-mermaid-viewer="preview">
+        <div class="markdown-mermaid-canvas" data-mermaid-canvas>
+          <div class="markdown-mermaid-loading">正在渲染 Mermaid 图...</div>
+        </div>
+      </div>
+      <details class="markdown-mermaid-source-details mermaid-preview-source">
+        <summary>查看 Mermaid 源码</summary>
+        <pre><code id="mermaidPreviewSource"></code></pre>
+      </details>
+    </div>
+  </div>
+
   <script src="/api-client.js"></script>
   <script src="/runtime-settings.js"></script>
   <script src="/draft-store.js"></script>
   <script src="/markdown-renderer.js"></script>
   <script src="/viewport-metrics.js"></script>
   <script src="/conversation-scroll.js"></script>
+  <script src="/image-compressor.js"></script>
+  <script src="/plugin-embed.js"></script>
+  <script src="/build-refresh-policy.js"></script>
   <script src="/app.js"></script>
   <script>
     (function () {
